@@ -145,6 +145,11 @@ export const conditions = [
 
 export const byId = new Map(conditions.map((condition) => [condition.id, condition]));
 export const extensionIconUrl = () => new URL('/condition-rings-logo.png?v=mono-outline', window.location.origin).href;
-const repairedIcons = new Set(['charmed', 'frightened', 'unconscious']);
-export const iconUrl = (id) => new URL(`/badges/v2/${id}.png?v=${repairedIcons.has(id) ? 'uncropped' : 'original150'}`, window.location.origin).href;
+const iconVersions = new Map([
+  ['charmed', 'uncropped'],
+  ['frightened', 'uncropped'],
+  ['unconscious', 'uncropped'],
+  ['dead', 'mono-skull'],
+]);
+export const iconUrl = (id) => new URL(`/badges/v2/${id}.png?v=${iconVersions.get(id) ?? 'original150'}`, window.location.origin).href;
 export const badgeImageUrl = ({ id, level }) => iconUrl(id === 'exhaustion' ? `${id}-${level}` : id);
