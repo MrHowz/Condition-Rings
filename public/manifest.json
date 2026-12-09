@@ -1,0 +1,15 @@
+{
+  "name": "Condition Rings",
+  "description": "Interactive token status badges and a Thai D&D 2024 rules reference.",
+  "version": "0.1.0",
+  "manifest_version": 1,
+  "icon": "/badges/ring.png",
+  "background_url": "/background.html",
+  "action": {
+    "title": "Condition Rings",
+    "icon": "/badges/ring.png",
+    "popover": "/index.html",
+    "width": 412,
+    "height": 620
+  }
+}

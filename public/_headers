@@ -1,0 +1,6 @@
+/manifest.json
+  Access-Control-Allow-Origin: *
+  Cache-Control: no-cache
+
+/badges/*
+  Access-Control-Allow-Origin: *
