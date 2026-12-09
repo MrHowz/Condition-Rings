@@ -18,7 +18,7 @@ npm run dev
 1. เปิดเซิร์ฟเวอร์ค้างไว้ เพิ่ม Custom Extension ในโปรไฟล์ด้วย URL `http://localhost:5173/manifest.json` แล้วเปิดใช้ในห้องทดสอบ
 2. เปิดฉากและเลือก Token เดี่ยวบนเลเยอร์ Character หรือ Mount จากนั้นกด **Condition Rings · สถานะ** ในเมนูบน Token หรือกดไอคอน Extension ด้านบน
 3. GM ใช้ `+` เพื่อเพิ่มสถานะและ `−` เพื่อเอาออก เปิดการ์ด Exhaustion เพื่อปรับระดับ 1–6 ผู้เล่นที่เปิดใช้ Extension ในห้องจะเห็นไอคอนและอ่านรายละเอียดได้
-4. เลือกเครื่องมือ **Condition Rings · ตรวจสถานะ** ในแถบเครื่องมือ ชี้ไอคอนเพื่อดูสรุป หรือคลิกเพื่อเปิดการ์ดกฎ ใช้เครื่องมือเลือกของ Owlbear ตามปกติเมื่อต้องการลาก Token
+4. เลือกไอคอนสถานะเพื่อเปิดการ์ดกฎข้างไอคอน ใช้เมนู **Condition Rings · สถานะ** ของ Token เพื่อดูหรือแก้รายการทั้งหมด
 
 ## Deploy ด้วย GitHub และ Cloudflare Pages
 
@@ -48,11 +48,12 @@ Pages ใช้ Node.js เวอร์ชันที่ระบุใน `.no
 
 ## ขอบเขตต้นแบบ
 
-- ใช้ 15 Condition ของ D&D 2024 พร้อม Concentration เป็นเครื่องหมายติดตามสมาธิ กฎเป็นสรุปภาษาไทยจาก SRD 5.2.1
-- สถานะถูกเก็บไว้ใน metadata ของ Token ในฉาก ไอคอนเป็น local attachments ที่แต่ละเครื่องสร้างจากข้อมูลร่วมกัน เมื่อซ่อน Token ไอคอนของมันจะหายจากแผนที่
+- มี 65 รายการ รวม 15 Condition ของ D&D 2024, Concentration, ผลเวท, ความสามารถ และเครื่องหมายติดตามที่กำหนดได้ตามกติกาโต๊ะ รายการ Enhance Ability แบบแยกประเภทติดป้ายรุ่น 2014 ในคำอธิบาย
+- ภาพในวงมาจากชุดไอคอนของ JinxShadow ใน dnd5e-status-icons วง Dead ใช้ภาพหัวกะโหลกของ Condition Rings เพราะชุดต้นทางอ้างถึงภาพของ Foundry โดยตรง [ชุดต้นทาง](https://github.com/orangetruth/dnd5e-status-icons)
+- สถานะถูกเก็บไว้ใน metadata ของ Token โดย Extension ฝั่ง GM สร้างไอคอนเป็น Image Item ในเลเยอร์ Attachment ของ Scene ผู้เล่นในห้องเห็น Item เดียวกันเมื่อเข้าถึง URL ของรูปได้ เมื่อซ่อน Token ไอคอนจะซ่อนตาม แก้สถานะจากแผง Condition Rings เพื่อให้ Item ตรงกับสถานะของ Token
 - ผู้ใช้เพิ่ม ลบ และปรับระดับเองระหว่างเล่น การเปลี่ยนสถานะไม่แก้ค่าสเตตัสและไม่คำนวณระยะเวลาของเวท
 - สถานะของ Condition Markers และ Condition Rings เก็บแยกกัน
 
 ## อ้างอิง
 
-ศึกษา Condition Markers ของ Keegan Bergman ซึ่งดูแลโดย Seamus Finlayson โดยเฉพาะการเปิดเมนูจาก Token การผูกไอคอน และการแปลงพิกัดจากภาพไปยังฉาก Condition Rings ใช้ไอคอนและการจัดวงที่ออกแบบสำหรับโปรเจกต์นี้ [Condition Markers](https://github.com/SeamusFinlayson/conditionmarkers) · [เครดิตกฎและสัญญาอนุญาต](public/credits.txt) · [สัญญาอนุญาตซอฟต์แวร์ที่รวมใน build](public/third-party-notices.txt)
+ศึกษา Condition Markers ของ Keegan Bergman ซึ่งดูแลโดย Seamus Finlayson โดยเฉพาะการเปิดเมนูจาก Token การผูกไอคอน และการแปลงพิกัดจากภาพไปยังฉาก [Condition Markers](https://github.com/SeamusFinlayson/conditionmarkers) · [เครดิตกฎและภาพ](public/credits.txt) · [สัญญาอนุญาตซอฟต์แวร์ที่รวมใน build](public/third-party-notices.txt)
