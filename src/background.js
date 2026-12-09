@@ -6,7 +6,7 @@ import {
 } from './model.js';
 
 const BADGE_PIXELS = 150;
-const QUICK_SIZE = 44;
+const QUICK_SIZE = 40;
 const icon = extensionIconUrl();
 let ready = false;
 let selectedId;
@@ -205,10 +205,9 @@ async function quickButtonPosition(token) {
   const bottom = height - QUICK_SIZE - margin;
   if (right < margin || bottom < margin || end.x < 0 || start.x > width || end.y < 0 || start.y > height) return;
 
-  const center = (start.x + end.x) / 2;
-  // Leave space for Owlbear's built-in controls under the selected token.
-  const preferredLeft = center + 152 <= right ? center + 152 : center - 152 - QUICK_SIZE;
-  const preferredTop = end.y + 16 <= bottom ? end.y + 16 : start.y - QUICK_SIZE - 16;
+  // Mirror the rotate handle across the token and stay above the action bar.
+  const preferredLeft = (start.x + end.x - QUICK_SIZE) / 2;
+  const preferredTop = end.y - QUICK_SIZE / 2;
   return {
     left: Math.round(Math.max(margin, Math.min(right, preferredLeft))),
     top: Math.round(Math.max(margin, Math.min(bottom, preferredTop))),
