@@ -6,7 +6,7 @@ import {
 } from './model.js';
 
 const BADGE_PIXELS = 150;
-const QUICK_SIZE = 40;
+const QUICK_SIZE = 32;
 const icon = extensionIconUrl();
 let ready = false;
 let selectedId;

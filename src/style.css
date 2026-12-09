@@ -53,18 +53,20 @@ h1, h2, p { margin: 0; }
 }
 :root[data-theme='light'] .panel-header img { filter: brightness(0); }
 :root:has(.quick-button-window), .quick-button-window { background: transparent; }
-.quick-button-window { padding: 4px; }
+:root:has(.quick-button-window) { color-scheme: normal; }
+.quick-button-window { overflow: hidden; }
 .quick-button {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 100vw;
+  height: 100vh;
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: color-mix(in srgb, var(--surface) 88%, var(--text));
 }
 .quick-button:hover { background: var(--selected); }
+.quick-button:focus-visible { outline-offset: -3px; }
 .quick-button img { width: 20px; height: 20px; filter: brightness(0) invert(1); }
 :root[data-theme='light'] .quick-button img { filter: brightness(0); }
 .panel-header h1 { font-size: 17px; line-height: 1.3; }
