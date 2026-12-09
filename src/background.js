@@ -213,7 +213,7 @@ function showDetails(marker) {
       height: Math.min(240, maxHeight),
       anchorReference: 'POSITION',
       marginThreshold: 8,
-      disableClickAway: true,
+      disableClickAway: false,
     });
     // Double-click selects a locked scene item in Owlbear Rodeo. Release
     // just that badge so a later double-click can select it again.
