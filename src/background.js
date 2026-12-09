@@ -1,14 +1,17 @@
 import OBR, { buildImage } from '@owlbear-rodeo/sdk';
 import { badgeImageUrl, byId, extensionIconUrl } from './conditions.js';
 import {
-  DETAIL, MARKER_CONDITION_KEY, MARKER_KEY, PANEL,
+  DETAIL, MARKER_CONDITION_KEY, MARKER_KEY, PANEL, QUICK_BUTTON,
   detailPlacement, isToken, namespace, ringLayout, statusesOf, tokenCircle,
 } from './model.js';
 
 const BADGE_PIXELS = 150;
+const QUICK_SIZE = 44;
 const icon = extensionIconUrl();
 let ready = false;
 let selectedId;
+let latestSelection;
+let selectionRevision = 0;
 let canWriteMarkers = false;
 let playerRole;
 let connectionId;
@@ -22,6 +25,8 @@ let sceneDpi = 150;
 let markers = new Map();
 let clickVersion = 0;
 let detailOperation = Promise.resolve();
+let quickButton;
+let positioningQuickButton = false;
 
 const report = (error) => console.error('Condition Rings', error);
 
@@ -161,15 +166,17 @@ function receiveItems(items) {
 async function loadScene(active) {
   const version = ++sceneVersion;
   const revision = itemsRevision;
+  const selectionAtStart = selectionRevision;
   ready = false;
   selectedId = undefined;
   void showDetails();
+  void positionQuickButton();
   markers = new Map();
   tokens = [];
   if (!active) return;
 
-  const [dpi, items, local] = await Promise.all([
-    OBR.scene.grid.getDpi(), OBR.scene.items.getItems(), OBR.scene.local.getItems(),
+  const [dpi, items, local, selection] = await Promise.all([
+    OBR.scene.grid.getDpi(), OBR.scene.items.getItems(), OBR.scene.local.getItems(), OBR.player.getSelection(),
   ]);
   if (version !== sceneVersion) return;
   const leftovers = local.filter((item) => item.metadata[MARKER_KEY] || item.id === `${namespace}/hover`);
@@ -179,6 +186,78 @@ async function loadScene(active) {
   ready = true;
   if (itemsRevision === revision) receiveItems(items);
   else renderSoon();
+  showSelection(selectionRevision === selectionAtStart ? selection : latestSelection);
+}
+
+function selectedToken() {
+  if (!ready || !selectedId) return undefined;
+  return tokens.find((token) => token.id === selectedId && (token.visible || playerRole === 'GM'));
+}
+
+async function quickButtonPosition(token) {
+  const { min, max } = await OBR.scene.items.getItemBounds([token.id]);
+  const [width, height, start, end] = await Promise.all([
+    OBR.viewport.getWidth(), OBR.viewport.getHeight(),
+    OBR.viewport.transformPoint(min), OBR.viewport.transformPoint(max),
+  ]);
+  const margin = 8;
+  const right = width - QUICK_SIZE - margin;
+  const bottom = height - QUICK_SIZE - margin;
+  if (right < margin || bottom < margin || end.x < 0 || start.x > width || end.y < 0 || start.y > height) return;
+
+  const center = (start.x + end.x) / 2;
+  // Leave space for Owlbear's built-in controls under the selected token.
+  const preferredLeft = center + 152 <= right ? center + 152 : center - 152 - QUICK_SIZE;
+  const preferredTop = end.y + 16 <= bottom ? end.y + 16 : start.y - QUICK_SIZE - 16;
+  return {
+    left: Math.round(Math.max(margin, Math.min(right, preferredLeft))),
+    top: Math.round(Math.max(margin, Math.min(bottom, preferredTop))),
+  };
+}
+
+async function positionQuickButton() {
+  if (positioningQuickButton) return;
+  const token = selectedToken();
+  if (!token && !quickButton) return;
+  const version = sceneVersion;
+  positioningQuickButton = true;
+  try {
+    const anchorPosition = token && await quickButtonPosition(token);
+    if (version !== sceneVersion || token?.id !== selectedToken()?.id) return;
+    if (!anchorPosition) {
+      if (quickButton) await OBR.popover.close(QUICK_BUTTON);
+      quickButton = undefined;
+      return;
+    }
+    if (quickButton?.tokenId === token.id && quickButton.left === anchorPosition.left && quickButton.top === anchorPosition.top) return;
+
+    const params = new URLSearchParams({ token: token.id });
+    await OBR.popover.open({
+      id: QUICK_BUTTON,
+      url: `/quick-button.html?${params}`,
+      width: QUICK_SIZE,
+      height: QUICK_SIZE,
+      anchorPosition,
+      anchorReference: 'POSITION',
+      transformOrigin: { horizontal: 'LEFT', vertical: 'TOP' },
+      hidePaper: true,
+      disableClickAway: true,
+      marginThreshold: 8,
+    });
+    quickButton = { tokenId: token.id, ...anchorPosition };
+  } catch (error) {
+    report(error);
+  } finally {
+    positioningQuickButton = false;
+    if (version !== sceneVersion || token?.id !== selectedToken()?.id) void positionQuickButton();
+  }
+}
+
+function openPanel(tokenId, anchor) {
+  const params = new URLSearchParams({ token: tokenId });
+  return OBR.popover.open({
+    id: PANEL, url: `/index.html?${params}`, width: 412, height: 620, ...anchor,
+  });
 }
 
 function markerDetails(id) {
@@ -228,12 +307,14 @@ function showSelection(selection) {
   if (!ready) return;
   if (selection?.length > 1) {
     selectedId = undefined;
+    void positionQuickButton();
     void showDetails();
     return;
   }
   const id = selection?.length === 1 ? selection[0] : undefined;
   if (id === selectedId) return;
   selectedId = id;
+  void positionQuickButton();
   // Releasing the badge should leave its details open.
   if (id) void showDetails(markerDetails(id));
 }
@@ -258,14 +339,27 @@ async function register() {
     onClick: (context, elementId) => {
       const item = context.items.find(isToken);
       if (!item) return;
-      const params = new URLSearchParams({ token: item.id });
-      void OBR.popover.open({ id: PANEL, url: `/index.html?${params}`, width: 412, height: 620, anchorElementId: elementId }).catch(report);
+      void openPanel(item.id, { anchorElementId: elementId }).catch(report);
     },
   }).catch(report);
+
+  OBR.broadcast.onMessage(QUICK_BUTTON, ({ data }) => {
+    if (!quickButton || data !== quickButton.tokenId || data !== selectedToken()?.id) return;
+    void openPanel(data, {
+      anchorReference: 'POSITION',
+      anchorPosition: { left: quickButton.left, top: quickButton.top },
+      transformOrigin: { horizontal: 'RIGHT', vertical: 'BOTTOM' },
+      marginThreshold: 8,
+    }).catch(report);
+  });
+  // The SDK only exposes viewport reads, so check while a token is selected.
+  setInterval(() => void positionQuickButton(), 250);
 
   OBR.scene.items.onChange(receiveItems);
   OBR.player.onChange((player) => {
     playerRole = player.role;
+    latestSelection = player.selection;
+    selectionRevision++;
     updateMarkerWriter();
     showSelection(player.selection);
   });

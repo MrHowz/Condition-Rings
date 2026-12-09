@@ -52,6 +52,21 @@ h1, h2, p { margin: 0; }
   filter: brightness(0) invert(1);
 }
 :root[data-theme='light'] .panel-header img { filter: brightness(0); }
+:root:has(.quick-button-window), .quick-button-window { background: transparent; }
+.quick-button-window { padding: 3px; }
+.quick-button {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.quick-button:hover { background: var(--selected); }
+.quick-button img { filter: brightness(0) invert(1); }
+:root[data-theme='light'] .quick-button img { filter: brightness(0); }
 .panel-header h1 { font-size: 17px; line-height: 1.3; }
 .panel-header > .close { width: 36px; height: 36px; font-size: 20px; color: var(--muted); }
 .panel-header p, .count, .condition-title p { font-size: 13px; color: var(--muted); }

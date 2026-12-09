@@ -11,6 +11,9 @@
 /detail.html
   Cache-Control: no-cache
 
+/quick-button.html
+  Cache-Control: no-cache
+
 /condition-rings-logo.png
   Access-Control-Allow-Origin: *
 

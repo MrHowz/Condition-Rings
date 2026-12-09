@@ -6,6 +6,7 @@ export const MARKER_KEY = `${namespace}/marker`;
 export const MARKER_CONDITION_KEY = `${namespace}/marker-condition`;
 export const PANEL = `${namespace}/panel`;
 export const DETAIL = `${namespace}/detail`;
+export const QUICK_BUTTON = `${namespace}/quick-button`;
 
 export function isToken(item) {
   return item?.type === 'IMAGE' && ['CHARACTER', 'MOUNT'].includes(item.layer);
