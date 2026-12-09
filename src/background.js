@@ -215,16 +215,27 @@ function showDetails(marker) {
       marginThreshold: 8,
       disableClickAway: true,
     });
+    // Double-click selects a locked scene item in Owlbear Rodeo. Release
+    // just that badge so a later double-click can select it again.
+    if (request === clickVersion && selectedId === marker.id) {
+      await OBR.player.deselect([marker.id]);
+    }
   }).catch(report);
   return detailOperation;
 }
 
 function showSelection(selection) {
   if (!ready) return;
+  if (selection?.length > 1) {
+    selectedId = undefined;
+    void showDetails();
+    return;
+  }
   const id = selection?.length === 1 ? selection[0] : undefined;
   if (id === selectedId) return;
   selectedId = id;
-  void showDetails(markerDetails(id));
+  // Releasing the badge should leave its details open.
+  if (id) void showDetails(markerDetails(id));
 }
 
 function updateMarkerWriter() {
@@ -241,7 +252,7 @@ async function register() {
     id: `${namespace}/menu`,
     icons: ['CHARACTER', 'MOUNT'].map((layer) => ({
       icon,
-      label: 'Condition Rings · สถานะ',
+      label: 'Condition Rings',
       filter: { min: 1, max: 1, every: [{ key: 'layer', value: layer }, { key: 'type', value: 'IMAGE' }] },
     })),
     onClick: (context, elementId) => {

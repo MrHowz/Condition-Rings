@@ -17,7 +17,8 @@ const state = {
   token: demo ? example : undefined,
   sceneReady: demo,
   editable: demo,
-  condition: demo ? 'exhaustion' : undefined,
+  condition: undefined,
+  activeOnly: false,
   pending: false,
 };
 
@@ -44,13 +45,18 @@ function setup() {
       <div class="selection">
         <span id="token-name"></span><span id="count" class="count"></span>
       </div>
-      <div class="panel-content" id="panel-content">
-        <div class="search-bar" id="search-bar">
+      <div class="panel-controls" id="panel-controls">
+        <div class="search-bar">
           <label class="sr-only" for="search">ค้นหาสถานะ</label>
           <input id="search" type="search" placeholder="ค้นหาสถานะ ไทย / English" autocomplete="off">
         </div>
-        <div id="example-card" aria-live="polite"></div>
-        <div id="conditions" class="conditions" aria-label="รายการสถานะ"></div>
+        <div class="catalog-filters" role="group" aria-label="กรองสถานะ">
+          <button type="button" data-filter="all" aria-pressed="true">ทั้งหมด</button>
+          <button type="button" data-filter="active" aria-pressed="false">ติดอยู่</button>
+        </div>
+      </div>
+      <div class="panel-content" id="panel-content" role="region" aria-label="รายการสถานะ" tabindex="0">
+        <div id="conditions" class="conditions"></div>
       </div>
       <p id="message" class="message" role="status" hidden></p>
       <footer class="panel-footer">
@@ -58,7 +64,10 @@ function setup() {
       </footer>
     </section>`;
 
-  document.querySelector('#search').addEventListener('input', renderCatalog);
+  document.querySelector('#search').addEventListener('input', () => {
+    renderCatalog();
+    document.querySelector('#panel-content').scrollTop = 0;
+  });
   app.addEventListener('click', handleClick);
   if (demo) setupDrag();
   render();
@@ -73,30 +82,16 @@ function render() {
   const count = document.querySelector('#count');
   count.hidden = !state.token;
   count.textContent = `${active.length} สถานะ`;
-  document.querySelector('#search-bar').hidden = !state.token;
-
-  const detail = document.querySelector('#example-card');
-  const condition = byId.get(state.condition);
-  const conditionStatus = active.find(({ id }) => id === state.condition);
-  detail.hidden = !condition || !state.token;
-  detail.innerHTML = detail.hidden ? '' : conditionCard(condition, conditionStatus);
-  if (conditionStatus?.level && state.editable) {
-    detail.insertAdjacentHTML('beforeend', `<div class="stepper" aria-label="ปรับระดับอ่อนล้า">
-      <span>ระดับอ่อนล้า</span>
-      <button type="button" data-delta="-1" aria-label="ลดระดับอ่อนล้า" ${conditionStatus.level === 1 ? 'disabled' : ''} ${state.pending ? 'aria-disabled="true"' : ''}>−</button>
-      <b>${conditionStatus.level}</b>
-      <button type="button" data-delta="1" aria-label="เพิ่มระดับอ่อนล้า" ${conditionStatus.level === 6 ? 'disabled' : ''} ${state.pending ? 'aria-disabled="true"' : ''}>+</button>
-    </div>`);
-  }
+  document.querySelector('#panel-controls').hidden = !state.token;
 
   renderCatalog();
   if (demo) renderMap(active);
   if (!focused.isConnected) {
     const replacement = read ? app.querySelector(`[data-read="${read}"]`)
-      : toggle ? app.querySelector(`[data-toggle="${toggle}"]`) ?? app.querySelector(`[data-read="${toggle}"]`)
+      : toggle ? app.querySelector(`[data-toggle="${toggle}"]`) ?? app.querySelector(`[data-read="${toggle}"]`) ?? app.querySelector('[data-filter="active"]')
       : delta ? app.querySelector(`[data-delta="${delta}"]:enabled`) ?? app.querySelector('[data-delta]:enabled') ?? app.querySelector('[data-read="exhaustion"]')
       : undefined;
-    if (replacement) replacement.focus({ preventScroll: !keyboardFocus });
+    replacement?.focus({ preventScroll: !keyboardFocus || state.pending });
   }
 }
 
@@ -107,20 +102,49 @@ function renderCatalog() {
     return;
   }
   const query = searchText(document.querySelector('#search').value);
+  const words = query ? query.split(/\s+/) : [];
   const active = new Map(statusesOf(state.token).map((status) => [status.id, status]));
-  const matches = conditions.filter((condition) => searchText(`${condition.name} ${condition.thai}`).includes(query));
-  matches.sort((left, right) => Number(active.has(right.id)) - Number(active.has(left.id)));
-  list.innerHTML = matches.length ? matches.map((condition) => {
-    const status = active.get(condition.id);
-    const label = `${status ? 'นำออก' : 'เพิ่ม'} ${condition.thai}`;
-    return `<div class="condition-row ${status ? 'active' : ''}">
-      <button type="button" class="read" data-read="${condition.id}" aria-controls="example-card" aria-expanded="${state.condition === condition.id}">
-        ${badge(condition.id, status)}
-        <span><strong>${condition.thai}</strong><small>${condition.name}</small></span>
+  const matches = conditions.filter(({ id, name, thai }) => {
+    if (state.activeOnly && !active.has(id)) return false;
+    const label = searchText(`${name} ${thai}`);
+    return words.every((word) => label.includes(word));
+  });
+  const activeMatches = matches.filter(({ id }) => active.has(id));
+  const availableMatches = matches.filter(({ id }) => !active.has(id));
+  const group = (title, entries) => entries.length ? `
+    <section class="catalog-group">
+      <h2>${title}</h2>
+      ${entries.map((condition) => catalogRow(condition, active.get(condition.id))).join('')}
+    </section>` : '';
+  list.innerHTML = matches.length
+    ? group('ติดอยู่บนโทเคน', activeMatches) + group(state.editable ? 'เพิ่มสถานะ' : 'สถานะอื่น ๆ', availableMatches)
+    : `<p class="empty">${query ? 'ไม่พบสถานะที่ตรงกับคำค้น' : 'โทเคนนี้ยังไม่มีสถานะ'}</p>`;
+}
+
+function catalogRow(condition, status) {
+  const { id, name, thai } = condition;
+  const expanded = state.condition === id;
+  const label = `${status ? 'นำออก' : 'เพิ่ม'} ${thai}`;
+  const disabled = state.pending ? 'aria-disabled="true"' : '';
+  return `<div class="catalog-entry">
+    <div class="condition-row ${status ? 'active' : ''}">
+      <button type="button" class="read" data-read="${id}" aria-controls="info-${id}" aria-expanded="${expanded}">
+        ${badge(id, status)}
+        <span><strong>${thai}</strong><small>${name}${status?.level ? ` · ระดับ ${status.level}` : ''}</small></span>
+        <span class="row-chevron" aria-hidden="true"></span>
       </button>
-      ${state.editable ? `<button type="button" class="toggle" data-toggle="${condition.id}" aria-label="${label}" title="${label}" ${state.pending ? 'aria-disabled="true"' : ''}>${status ? '−' : '+'}</button>` : (status ? '<span class="active-dot" aria-label="กำลังติดสถานะ"></span>' : '')}
-    </div>`;
-  }).join('') : '<p class="empty">ไม่พบสถานะที่ตรงกับคำค้น</p>';
+      ${state.editable ? `<button type="button" class="toggle" data-toggle="${id}" aria-label="${label}" title="${label}" ${disabled}>${status ? '−' : '+'}</button>` : ''}
+    </div>
+    <div id="info-${id}" class="inline-detail" ${expanded ? '' : 'hidden'}>
+      ${expanded ? conditionCard(condition, status) : ''}
+      ${expanded && status?.level && state.editable ? `<div class="stepper" aria-label="ปรับระดับอ่อนล้า">
+        <span>ระดับอ่อนล้า</span>
+        <button type="button" data-delta="-1" aria-label="ลดระดับอ่อนล้า" ${status.level === 1 ? 'disabled' : ''} ${disabled}>−</button>
+        <b>${status.level}</b>
+        <button type="button" data-delta="1" aria-label="เพิ่มระดับอ่อนล้า" ${status.level === 6 ? 'disabled' : ''} ${disabled}>+</button>
+      </div>` : ''}
+    </div>
+  </div>`;
 }
 
 function renderMap(active) {
@@ -211,20 +235,25 @@ async function changeCondition(id, enabled, level) {
       state.pending = false;
     }
   }
-  if (state.token?.id === tokenId && enabled) state.condition = id;
   render();
 }
 
 function handleClick(event) {
   const button = event.target.closest('button');
   if (!button || button.getAttribute('aria-disabled') === 'true') return;
-  const { read, map, toggle, delta } = button.dataset;
+  const { read, map, toggle, delta, filter } = button.dataset;
   if (read || map) {
+    if (map) {
+      document.querySelector('#search').value = '';
+      setFilter(true);
+    }
     state.condition = state.condition === read ? undefined : read || map;
     render();
-    if (state.condition && (map || event.detail > 0)) {
-      document.querySelector('#example-card').scrollIntoView({ block: 'nearest' });
-    }
+    if (state.condition) app.querySelector(`[data-read="${state.condition}"]`)?.scrollIntoView({ block: 'nearest' });
+  } else if (filter) {
+    setFilter(filter === 'active');
+    renderCatalog();
+    document.querySelector('#panel-content').scrollTop = 0;
   } else if (toggle) {
     const enabled = !statusesOf(state.token).some(({ id }) => id === toggle);
     void changeCondition(toggle, enabled);
@@ -234,6 +263,12 @@ function handleClick(event) {
   } else if (button.classList.contains('close')) {
     void OBR.popover.close(PANEL);
   }
+}
+
+function setFilter(activeOnly) {
+  state.activeOnly = activeOnly;
+  app.querySelector('[data-filter="active"]').setAttribute('aria-pressed', String(activeOnly));
+  app.querySelector('[data-filter="all"]').setAttribute('aria-pressed', String(!activeOnly));
 }
 
 let latestItems = [];
