@@ -1,4 +1,4 @@
-import { badgeImageUrl, glossary, iconUrl } from './conditions.js';
+import { badgeImageUrl, iconUrl } from './conditions.js';
 
 export function badge(id, status, extraClass = '') {
   const url = status ? badgeImageUrl(status) : iconUrl(id);
@@ -7,6 +7,7 @@ export function badge(id, status, extraClass = '') {
 
 export function conditionCard(condition, status) {
   const level = status?.level;
+  const { label, url } = condition.source;
   return `<article class="condition-card" style="--condition:${condition.color}">
     <div class="condition-title">
       ${badge(condition.id, status)}
@@ -14,6 +15,6 @@ export function conditionCard(condition, status) {
     </div>
     <ul>${condition.effects.map((effect) => `<li>${effect}</li>`).join('')}</ul>
     ${level ? `<p class="level-result">${level === 6 ? 'ระดับ 6 · เสียชีวิต' : `ระดับ ${level} · D20 Test −${level * 2} · Speed −${level * 5} ฟุต`}</p>` : ''}
-    <a class="rule-link" target="_blank" rel="noopener noreferrer" href="${glossary}">เปิด Rules Glossary ↗</a>
+    ${url ? `<a class="rule-link" target="_blank" rel="noopener noreferrer" href="${url}">${label} ↗</a>` : `<small>${label}</small>`}
   </article>`;
 }

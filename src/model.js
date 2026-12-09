@@ -3,8 +3,7 @@ import { byId } from './conditions.js';
 export const namespace = 'app.condition-rings';
 export const STATUS_KEY = `${namespace}/statuses`;
 export const MARKER_KEY = `${namespace}/marker`;
-export const TOOL = `${namespace}/inspect`;
-export const MODE = `${TOOL}/pointer`;
+export const MARKER_CONDITION_KEY = `${namespace}/marker-condition`;
 export const PANEL = `${namespace}/panel`;
 export const DETAIL = `${namespace}/detail`;
 
@@ -50,18 +49,65 @@ export function tokenCircle(item, sceneDpi) {
     x: item.position.x + centerX * Math.cos(radians) - centerY * Math.sin(radians),
     y: item.position.y + centerX * Math.sin(radians) + centerY * Math.cos(radians),
     radius: Math.max(drawnWidth, drawnHeight) / 2,
-    size: Math.min(42, Math.max(16, Math.min(drawnWidth, drawnHeight) * 0.27)),
+    width: drawnWidth,
+    height: drawnHeight,
+    rotation: radians,
+    size: drawnWidth * 0.19,
   };
 }
 
-export function ringLayout({ x, y, radius, size }, count, gap = 4) {
-  const step = count > 4 ? 2 * Math.PI / count : Math.PI / 4;
-  const start = -Math.PI / 2 - (count <= 4 ? step * (count - 1) / 2 : 0);
-  const fittingRadius = count > 1 ? (size + gap) / (2 * Math.sin(step / 2)) : 0;
-  const distance = Math.max(radius + size / 2 + gap, fittingRadius);
+export function ringLayout({ x, y, width, height, size, rotation = 0 }, count) {
+  const step = 2 * Math.PI / Math.max(16, count);
+  const start = -3 * Math.PI / 4;
+  const fittingRadius = count > 1 ? (size * 1.05) / (2 * Math.sin(step / 2)) : 0;
+  const edgeClearance = size / 2 + size * 0.06;
+  const radiusX = Math.max(width / 2 + edgeClearance, fittingRadius);
+  const radiusY = Math.max(height / 2 + edgeClearance, fittingRadius);
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
 
   return Array.from({ length: count }, (_, index) => {
-    const angle = start + step * index;
-    return { x: x + Math.cos(angle) * distance, y: y + Math.sin(angle) * distance };
+    const angle = start - step * index;
+    const dx = Math.cos(angle) * radiusX;
+    const dy = Math.sin(angle) * radiusY;
+    return { x: x + dx * cos - dy * sin, y: y + dx * sin + dy * cos };
   });
+}
+
+export function detailPlacement(point, radius, width, height) {
+  const margin = 8;
+  const separation = radius + 10;
+  const cardWidth = Math.min(350, width - margin * 2);
+  let cardHeight = Math.min(390, height - margin * 2);
+  const clamp = (position, extent, size) => Math.max(margin, Math.min(position, extent - size - margin));
+  const right = width - point.x - separation - margin;
+  const left = point.x - separation - margin;
+
+  if (Math.max(right, left) >= cardWidth) {
+    const top = Math.max(margin, point.y - 16);
+    const bottom = Math.min(height - margin, point.y + 16);
+    const openDown = height - margin - top >= cardHeight || height - margin - top >= bottom - margin;
+    return {
+      width: cardWidth, height: cardHeight,
+      anchorPosition: {
+        left: right >= cardWidth ? point.x + separation : point.x - separation - cardWidth,
+        top: openDown ? clamp(top, height, cardHeight) : clamp(bottom - cardHeight, height, cardHeight) + cardHeight,
+      },
+      transformOrigin: { horizontal: 'LEFT', vertical: openDown ? 'TOP' : 'BOTTOM' },
+    };
+  }
+
+  const below = height - point.y - separation - margin;
+  const above = point.y - separation - margin;
+  const openBelow = below >= above;
+  const verticalSpace = Math.max(above, below);
+  if (verticalSpace >= 96) cardHeight = Math.min(cardHeight, verticalSpace);
+  return {
+    width: cardWidth, height: cardHeight,
+    anchorPosition: {
+      left: clamp(point.x - cardWidth / 2, width, cardWidth),
+      top: openBelow ? clamp(point.y + separation, height, cardHeight) : clamp(point.y - separation - cardHeight, height, cardHeight) + cardHeight,
+    },
+    transformOrigin: { horizontal: 'LEFT', vertical: openBelow ? 'TOP' : 'BOTTOM' },
+  };
 }

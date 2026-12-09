@@ -1,7 +1,8 @@
 import OBR from '@owlbear-rodeo/sdk';
-import { byId, conditions, iconUrl } from './conditions.js';
-import { PANEL, TOOL, isToken, ringLayout, statusesOf, writeStatus } from './model.js';
+import { byId, conditions, extensionIconUrl } from './conditions.js';
+import { PANEL, isToken, ringLayout, statusesOf, writeStatus } from './model.js';
 import { badge, conditionCard } from './view.js';
+import { followTheme } from './theme.js';
 import './style.css';
 
 const app = document.querySelector('#app');
@@ -9,11 +10,11 @@ const demo = !OBR.isAvailable;
 const fixedToken = new URLSearchParams(location.search).get('token');
 const example = { id: 'demo', name: 'นักเดินทางแห่ง Ten-Towns', metadata: {} };
 const initialConditions = [['exhaustion', 2], ['poisoned'], ['concentration']];
+const searchText = (text) => text.toLowerCase().replace(/[’']/g, '').trim();
 for (const [id, level] of initialConditions) writeStatus(example, id, true, level);
 
 const state = {
   token: demo ? example : undefined,
-  selected: undefined,
   sceneReady: demo,
   editable: demo,
   condition: demo ? 'exhaustion' : undefined,
@@ -36,7 +37,7 @@ function setup() {
     </section>` : ''}
     <section class="panel" aria-label="แผงสถานะ">
       <header class="panel-header">
-        <img width="38" height="38" alt="" src="${iconUrl('ring')}">
+        <img width="38" height="38" alt="" src="${extensionIconUrl()}">
         <div><h1>Condition Rings</h1><p>${demo ? 'เดโมแผนที่ · D&D 2024' : 'สถานะบน Token · D&D 2024'}</p></div>
         ${fixedToken ? '<button class="close" type="button" aria-label="ปิดแผง">×</button>' : ''}
       </header>
@@ -44,16 +45,17 @@ function setup() {
         <span id="token-name"></span><span id="count" class="count"></span>
       </div>
       <div class="panel-content" id="panel-content">
-        <div id="example-card" aria-live="polite"></div>
-        <div class="catalog">
+        <div class="search-bar" id="search-bar">
           <label class="sr-only" for="search">ค้นหาสถานะ</label>
           <input id="search" type="search" placeholder="ค้นหาสถานะ ไทย / English" autocomplete="off">
-          <div id="conditions" class="conditions" aria-label="รายการสถานะ"></div>
         </div>
+        <div id="example-card" aria-live="polite"></div>
+        <div id="conditions" class="conditions" aria-label="รายการสถานะ"></div>
       </div>
       <p id="message" class="message" role="status" hidden></p>
-      ${demo ? '' : '<button type="button" id="inspect" class="inspect">เปิดเครื่องมือตรวจไอคอนบนแผนที่ ↗</button>'}
-      <footer><a href="/credits.txt" target="_blank" rel="noopener noreferrer">SRD 5.2.1 · เครดิต</a></footer>
+      <footer class="panel-footer">
+        <a href="/credits.txt" target="_blank" rel="noopener noreferrer">SRD 5.2.1 · เครดิต</a>
+      </footer>
     </section>`;
 
   document.querySelector('#search').addEventListener('input', renderCatalog);
@@ -63,14 +65,15 @@ function setup() {
 }
 
 function render() {
+  const focused = document.activeElement;
+  const { read, toggle, delta } = focused.dataset;
+  const keyboardFocus = focused.matches(':focus-visible');
   const active = statusesOf(state.token);
   document.querySelector('#token-name').textContent = state.token?.name || (state.token ? 'Token' : state.sceneReady ? 'เลือก Token หนึ่งตัวบนแผนที่' : 'เปิดฉากใน Owlbear Rodeo ก่อน');
   const count = document.querySelector('#count');
   count.hidden = !state.token;
   count.textContent = `${active.length} สถานะ`;
-  document.querySelector('#search').hidden = !state.token;
-  const inspect = document.querySelector('#inspect');
-  if (inspect) inspect.disabled = !state.sceneReady;
+  document.querySelector('#search-bar').hidden = !state.token;
 
   const detail = document.querySelector('#example-card');
   const condition = byId.get(state.condition);
@@ -80,14 +83,21 @@ function render() {
   if (conditionStatus?.level && state.editable) {
     detail.insertAdjacentHTML('beforeend', `<div class="stepper" aria-label="ปรับระดับอ่อนล้า">
       <span>ระดับอ่อนล้า</span>
-      <button type="button" data-delta="-1" aria-label="ลดระดับอ่อนล้า" ${conditionStatus.level === 1 || state.pending ? 'disabled' : ''}>−</button>
+      <button type="button" data-delta="-1" aria-label="ลดระดับอ่อนล้า" ${conditionStatus.level === 1 ? 'disabled' : ''} ${state.pending ? 'aria-disabled="true"' : ''}>−</button>
       <b>${conditionStatus.level}</b>
-      <button type="button" data-delta="1" aria-label="เพิ่มระดับอ่อนล้า" ${conditionStatus.level === 6 || state.pending ? 'disabled' : ''}>+</button>
+      <button type="button" data-delta="1" aria-label="เพิ่มระดับอ่อนล้า" ${conditionStatus.level === 6 ? 'disabled' : ''} ${state.pending ? 'aria-disabled="true"' : ''}>+</button>
     </div>`);
   }
 
   renderCatalog();
   if (demo) renderMap(active);
+  if (!focused.isConnected) {
+    const replacement = read ? app.querySelector(`[data-read="${read}"]`)
+      : toggle ? app.querySelector(`[data-toggle="${toggle}"]`) ?? app.querySelector(`[data-read="${toggle}"]`)
+      : delta ? app.querySelector(`[data-delta="${delta}"]:enabled`) ?? app.querySelector('[data-delta]:enabled') ?? app.querySelector('[data-read="exhaustion"]')
+      : undefined;
+    if (replacement) replacement.focus({ preventScroll: !keyboardFocus });
+  }
 }
 
 function renderCatalog() {
@@ -96,26 +106,26 @@ function renderCatalog() {
     list.replaceChildren();
     return;
   }
-  const query = document.querySelector('#search').value.toLowerCase().trim();
+  const query = searchText(document.querySelector('#search').value);
   const active = new Map(statusesOf(state.token).map((status) => [status.id, status]));
-  const matches = conditions.filter((condition) => `${condition.name} ${condition.thai}`.toLowerCase().includes(query));
+  const matches = conditions.filter((condition) => searchText(`${condition.name} ${condition.thai}`).includes(query));
   matches.sort((left, right) => Number(active.has(right.id)) - Number(active.has(left.id)));
   list.innerHTML = matches.length ? matches.map((condition) => {
     const status = active.get(condition.id);
     const label = `${status ? 'นำออก' : 'เพิ่ม'} ${condition.thai}`;
     return `<div class="condition-row ${status ? 'active' : ''}">
-      <button type="button" class="read" data-read="${condition.id}" aria-expanded="${state.condition === condition.id}">
+      <button type="button" class="read" data-read="${condition.id}" aria-controls="example-card" aria-expanded="${state.condition === condition.id}">
         ${badge(condition.id, status)}
         <span><strong>${condition.thai}</strong><small>${condition.name}</small></span>
       </button>
-      ${state.editable ? `<button type="button" class="toggle" data-toggle="${condition.id}" aria-label="${label}" title="${label}" ${state.pending ? 'disabled' : ''}>${status ? '−' : '+'}</button>` : (status ? '<span class="active-dot" aria-label="กำลังติดสถานะ"></span>' : '')}
+      ${state.editable ? `<button type="button" class="toggle" data-toggle="${condition.id}" aria-label="${label}" title="${label}" ${state.pending ? 'aria-disabled="true"' : ''}>${status ? '−' : '+'}</button>` : (status ? '<span class="active-dot" aria-label="กำลังติดสถานะ"></span>' : '')}
     </div>`;
   }).join('') : '<p class="empty">ไม่พบสถานะที่ตรงกับคำค้น</p>';
 }
 
 function renderMap(active) {
   const markers = document.querySelector('#markers');
-  const positions = ringLayout({ x: 0, y: 0, radius: 56, size: 38 }, active.length, 5);
+  const positions = ringLayout({ x: 0, y: 0, width: 112, height: 112, size: 21 }, active.length);
   const buttons = [...markers.children];
   const existing = new Map(buttons.map((button) => [button.dataset.map, button]));
   for (const button of buttons) {
@@ -138,7 +148,6 @@ function renderMap(active) {
     button.setAttribute('aria-pressed', String(selected));
     button.style.setProperty('--mx', `${position.x}px`);
     button.style.setProperty('--my', `${position.y}px`);
-    button.style.setProperty('--condition', condition.color);
     const image = button.querySelector('img');
     if (!image || button.dataset.level !== String(status.level)) {
       button.innerHTML = `${badge(status.id, status)}<span class="map-tooltip" aria-hidden="true">${title}</span>`;
@@ -208,21 +217,20 @@ async function changeCondition(id, enabled, level) {
 
 function handleClick(event) {
   const button = event.target.closest('button');
-  if (!button) return;
+  if (!button || button.getAttribute('aria-disabled') === 'true') return;
   const { read, map, toggle, delta } = button.dataset;
   if (read || map) {
     state.condition = state.condition === read ? undefined : read || map;
     render();
-    if (read) document.querySelector(`[data-read="${read}"]`)?.focus({ preventScroll: true });
+    if (state.condition && (map || event.detail > 0)) {
+      document.querySelector('#example-card').scrollIntoView({ block: 'nearest' });
+    }
   } else if (toggle) {
     const enabled = !statusesOf(state.token).some(({ id }) => id === toggle);
     void changeCondition(toggle, enabled);
   } else if (delta) {
     const status = statusesOf(state.token).find(({ id }) => id === 'exhaustion');
     if (status) void changeCondition(status.id, true, Math.max(1, Math.min(6, status.level + Number(delta))));
-  } else if (button.id === 'inspect') {
-    void OBR.tool.activateTool(TOOL).then(() => fixedToken ? OBR.popover.close(PANEL) : OBR.action.close())
-      .catch(() => announce('เปิดเครื่องมือตรวจสถานะไม่ได้'));
   } else if (button.classList.contains('close')) {
     void OBR.popover.close(PANEL);
   }
@@ -231,9 +239,8 @@ function handleClick(event) {
 let latestItems = [];
 let refreshVersion = 0;
 
-function applySelection() {
-  const tokenId = fixedToken || (state.selected?.length === 1 ? state.selected[0] : undefined);
-  const token = state.sceneReady ? latestItems.find((item) => item.id === tokenId && isToken(item) && (item.visible || state.editable)) : undefined;
+function applyToken() {
+  const token = state.sceneReady ? latestItems.find((item) => item.id === fixedToken && isToken(item) && (item.visible || state.editable)) : undefined;
   if (token?.id !== state.token?.id) state.condition = undefined;
   state.token = token;
   render();
@@ -247,21 +254,19 @@ async function refreshScene(active) {
     if (version !== refreshVersion) return;
     latestItems = items;
   } else latestItems = [];
-  applySelection();
+  applyToken();
 }
 
 async function connect() {
-  const [role, selection, ready] = await Promise.all([OBR.player.getRole(), OBR.player.getSelection(), OBR.scene.isReady()]);
+  const [role, ready] = await Promise.all([OBR.player.getRole(), OBR.scene.isReady()]);
   state.editable = role === 'GM';
-  state.selected = selection;
   OBR.player.onChange((player) => {
     state.editable = player.role === 'GM';
-    state.selected = player.selection;
-    applySelection();
+    applyToken();
   });
   OBR.scene.items.onChange((items) => {
     latestItems = items;
-    applySelection();
+    applyToken();
   });
   OBR.scene.onReadyChange((active) => void refreshScene(active).catch(connectionError));
   await refreshScene(ready);
@@ -272,5 +277,6 @@ function connectionError(error) {
   announce('เชื่อมกับฉากไม่ได้ ลองเปิดแผงใหม่อีกครั้ง');
 }
 
+followTheme();
 setup();
 if (!demo) OBR.onReady(() => void connect().catch(connectionError));

@@ -1,14 +1,18 @@
-import OBR, { buildImage, buildLabel } from '@owlbear-rodeo/sdk';
-import { badgeImageUrl, byId, iconUrl } from './conditions.js';
+import OBR, { buildImage } from '@owlbear-rodeo/sdk';
+import { badgeImageUrl, byId, extensionIconUrl } from './conditions.js';
 import {
-  DETAIL, MARKER_KEY, MODE, PANEL, TOOL, isToken, namespace, ringLayout, statusesOf, tokenCircle,
+  DETAIL, MARKER_CONDITION_KEY, MARKER_KEY, PANEL,
+  detailPlacement, isToken, namespace, ringLayout, statusesOf, tokenCircle,
 } from './model.js';
 
-const HOVER = `${namespace}/hover`;
-const BADGE_PIXELS = 96;
-const icon = iconUrl('ring');
+const BADGE_PIXELS = 150;
+const icon = extensionIconUrl();
 let ready = false;
-let inspecting = false;
+let selectedId;
+let canWriteMarkers = false;
+let playerRole;
+let connectionId;
+let party = [];
 let sceneVersion = 0;
 let requested = false;
 let rendering = false;
@@ -16,11 +20,8 @@ let tokens = [];
 let itemsRevision = 0;
 let sceneDpi = 150;
 let markers = new Map();
-let hoverIntent;
-let hoverDrawn;
-let hoverRunning = false;
-let hoveredId;
 let clickVersion = 0;
+let detailOperation = Promise.resolve();
 
 const report = (error) => console.error('Condition Rings', error);
 
@@ -28,24 +29,27 @@ function desiredMarkers() {
   const desired = new Map();
   for (const token of tokens) {
     const statuses = statusesOf(token);
-    if (!token.visible || !statuses.length || !token.grid.dpi) continue;
+    if (!statuses.length || !token.grid.dpi) continue;
     const circle = tokenCircle(token, sceneDpi);
+    if (!circle.size) continue;
     const positions = ringLayout(circle, statuses.length);
     statuses.forEach((status, index) => {
-      const id = `${namespace}/${token.id}/${status.id}`;
-      desired.set(id, {
-        id,
+      desired.set(markerKey(token.id, status.id), {
         status,
         token: token.id,
         position: positions[index],
         size: circle.size,
         sceneDpi,
         zIndex: token.zIndex,
-        disableHit: !inspecting,
+        visible: token.visible,
       });
     });
   }
   return desired;
+}
+
+function markerKey(tokenId, conditionId) {
+  return `${tokenId}/${conditionId}`;
 }
 
 function markerItem(marker) {
@@ -56,7 +60,6 @@ function markerItem(marker) {
     offset: { x: BADGE_PIXELS / 2, y: BADGE_PIXELS / 2 },
     dpi: marker.sceneDpi * BADGE_PIXELS / marker.size,
   })
-    .id(marker.id)
     .name(condition.name)
     .description(`${condition.thai} · ${condition.summary}`)
     .position(marker.position)
@@ -64,76 +67,94 @@ function markerItem(marker) {
     .zIndex(marker.zIndex)
     .attachedTo(marker.token)
     .disableAttachmentBehavior(['ROTATION', 'SCALE', 'LOCKED', 'COPY'])
+    .visible(marker.visible)
     .locked(true)
     .disableAutoZIndex(true)
-    .disableHit(marker.disableHit)
-    .metadata({ [MARKER_KEY]: true })
+    .disableHit(false)
+    .metadata({ [MARKER_KEY]: true, [MARKER_CONDITION_KEY]: condition.id })
     .build();
 }
 
-function sameMarker(previous, next) {
-  return previous.position.x === next.position.x && previous.position.y === next.position.y &&
-    previous.size === next.size && previous.sceneDpi === next.sceneDpi && previous.zIndex === next.zIndex &&
-    previous.status.level === next.status.level && previous.disableHit === next.disableHit;
+function markerChanges(item, marker) {
+  const changes = {};
+  if (Math.hypot(item.position.x - marker.position.x, item.position.y - marker.position.y) > 0.01) {
+    changes.position = marker.position;
+  }
+  const url = badgeImageUrl(marker.status);
+  if (item.image.url !== url || item.image.width !== BADGE_PIXELS || item.image.height !== BADGE_PIXELS) {
+    changes.image = { ...item.image, width: BADGE_PIXELS, height: BADGE_PIXELS, mime: 'image/png', url };
+  }
+  const dpi = marker.sceneDpi * BADGE_PIXELS / marker.size;
+  const center = BADGE_PIXELS / 2;
+  if (Math.abs(item.grid.dpi - dpi) > 0.01 || item.grid.offset.x !== center || item.grid.offset.y !== center) {
+    changes.grid = { ...item.grid, dpi, offset: { x: center, y: center } };
+  }
+  if (item.zIndex !== marker.zIndex) changes.zIndex = marker.zIndex;
+  if (item.visible !== marker.visible) changes.visible = marker.visible;
+  if (!item.locked) changes.locked = true;
+  return changes;
 }
 
 function renderSoon() {
   requested = true;
-  if (rendering || !ready) return;
+  if (rendering || !ready || !canWriteMarkers) return;
   void renderMarkers();
 }
 
 async function renderMarkers() {
   rendering = true;
   try {
-    while (requested && ready) {
+    while (requested && ready && canWriteMarkers) {
       requested = false;
       const version = sceneVersion;
       const desired = desiredMarkers();
-      const removed = [...markers.keys()].filter((id) => !desired.has(id));
-      const updated = [];
-      const added = [];
-      for (const [id, next] of desired) {
-        const prior = markers.get(id);
-        if (!prior) added.push(next);
-        else if (!sameMarker(prior, next)) updated.push(next);
+      const removed = [];
+      const updates = new Map();
+
+      for (const item of [...markers.values()].sort((a, b) => a.id.localeCompare(b.id))) {
+        const key = markerKey(item.attachedTo, item.metadata[MARKER_CONDITION_KEY]);
+        const next = desired.get(key);
+        if (!next) {
+          removed.push(item.id);
+          continue;
+        }
+        desired.delete(key);
+        const changes = markerChanges(item, next);
+        if (Object.keys(changes).length) updates.set(item.id, changes);
       }
 
-      if (removed.length) await OBR.scene.local.deleteItems(removed);
-      if (version !== sceneVersion) continue;
+      if (removed.length) await OBR.scene.items.deleteItems(removed);
+      if (version !== sceneVersion || !canWriteMarkers) continue;
       removed.forEach((id) => markers.delete(id));
-      if (updated.length) {
-        const items = new Map(updated.map((marker) => [marker.id, markerItem(marker)]));
-        await OBR.scene.local.updateItems([...items.keys()], (drafts) => {
-          for (const draft of drafts) {
-            const next = items.get(draft.id);
-            draft.position = next.position;
-            draft.image = next.image;
-            draft.grid = next.grid;
-            draft.zIndex = next.zIndex;
-            draft.disableHit = next.disableHit;
-          }
+      if (updates.size) {
+        await OBR.scene.items.updateItems([...updates.keys()], (drafts) => {
+          for (const draft of drafts) Object.assign(draft, updates.get(draft.id));
         });
+        if (version !== sceneVersion || !canWriteMarkers) continue;
+        for (const [id, changes] of updates) {
+          if (markers.has(id)) markers.set(id, { ...markers.get(id), ...changes });
+        }
       }
-      if (version !== sceneVersion) continue;
-      updated.forEach((marker) => markers.set(marker.id, marker));
-      if (added.length) await OBR.scene.local.addItems(added.map(markerItem));
-      if (version !== sceneVersion) continue;
-      added.forEach((marker) => markers.set(marker.id, marker));
-
-      if (hoveredId && !markers.has(hoveredId)) setHover(undefined);
+      const added = [...desired.values()].map(markerItem);
+      if (added.length) await OBR.scene.items.addItems(added);
+      if (version !== sceneVersion || !canWriteMarkers) continue;
+      added.forEach((item) => markers.set(item.id, item));
     }
   } catch (error) {
     report(error);
   } finally {
     rendering = false;
-    if (requested && ready) renderSoon();
+    if (requested && ready && canWriteMarkers) renderSoon();
   }
 }
 
 function receiveItems(items) {
   itemsRevision++;
   tokens = items.filter(isToken);
+  markers = new Map(items
+    .filter((item) => item.type === 'IMAGE' && item.layer === 'ATTACHMENT' &&
+      item.metadata[MARKER_KEY] === true && typeof item.metadata[MARKER_CONDITION_KEY] === 'string')
+    .map((item) => [item.id, item]));
   renderSoon();
 }
 
@@ -141,10 +162,9 @@ async function loadScene(active) {
   const version = ++sceneVersion;
   const revision = itemsRevision;
   ready = false;
-  clickVersion++;
-  setHover(undefined);
+  selectedId = undefined;
+  void showDetails();
   markers = new Map();
-  hoverDrawn = undefined;
   tokens = [];
   if (!active) return;
 
@@ -152,7 +172,7 @@ async function loadScene(active) {
     OBR.scene.grid.getDpi(), OBR.scene.items.getItems(), OBR.scene.local.getItems(),
   ]);
   if (version !== sceneVersion) return;
-  const leftovers = local.filter((item) => item.metadata[MARKER_KEY] || item.id === HOVER);
+  const leftovers = local.filter((item) => item.metadata[MARKER_KEY] || item.id === `${namespace}/hover`);
   if (leftovers.length) await OBR.scene.local.deleteItems(leftovers.map((item) => item.id));
   if (version !== sceneVersion) return;
   sceneDpi = dpi;
@@ -161,112 +181,63 @@ async function loadScene(active) {
   else renderSoon();
 }
 
-function markerTarget(event) {
-  if (!ready || !inspecting || !event.target?.metadata[MARKER_KEY]) return undefined;
-  const marker = markers.get(event.target.id);
-  if (!marker) return undefined;
-  const token = tokens.find((item) => item.id === marker.token);
-  const status = statusesOf(token).find(({ id }) => id === marker.status.id);
+function markerDetails(id) {
+  const item = markers.get(id);
+  if (!item?.visible) return undefined;
+  const token = tokens.find((token) => token.id === item.attachedTo);
+  const status = statusesOf(token).find(({ id }) => id === item.metadata[MARKER_CONDITION_KEY]);
   if (!token?.visible || !status) return undefined;
-  return { ...marker, position: event.target.position, status };
+  return { id, status, token: token.id, position: item.position, size: sceneDpi * item.image.width / item.grid.dpi };
 }
 
-function setHover(marker) {
-  hoveredId = marker?.id;
-  hoverIntent = marker;
-  if (!hoverRunning) void drawHover();
-}
-
-async function drawHover() {
-  hoverRunning = true;
-  try {
-    while (ready && hoverIntent?.id !== hoverDrawn) {
-      const version = sceneVersion;
-      const marker = hoverIntent;
-      if (hoverDrawn) {
-        await OBR.scene.local.deleteItems([HOVER]);
-        hoverDrawn = undefined;
-      }
-      if (version !== sceneVersion || marker !== hoverIntent) continue;
-      if (!marker) break;
-
-      const condition = byId.get(marker.status.id);
-      const level = marker.status.level ? ` ${marker.status.level}` : '';
-      const label = buildLabel()
-        .id(HOVER)
-        .layer('ATTACHMENT')
-        .zIndex(Number.MAX_SAFE_INTEGER)
-        .disableAutoZIndex(true)
-        .disableHit(true)
-        .locked(true)
-        .position({ x: marker.position.x, y: marker.position.y - marker.size / 2 - 8 })
-        .plainText(`${condition.name}${level} · ${condition.summary}`)
-        .fontSize(16)
-        .fontWeight(600)
-        .padding(8)
-        .backgroundColor('#151d2c')
-        .fillColor('#eff6ff')
-        .build();
-      await OBR.scene.local.addItems([label]);
-      if (version === sceneVersion) hoverDrawn = marker.id;
-    }
-  } catch (error) {
-    report(error);
-  } finally {
-    hoverRunning = false;
-  }
-}
-
-async function inspectMarker(marker) {
+function showDetails(marker) {
   const request = ++clickVersion;
-  setHover(undefined);
-  if (!marker) {
-    await OBR.popover.close(DETAIL);
-    return;
-  }
-  const point = await OBR.viewport.transformPoint(marker.position);
-  if (request !== clickVersion || !ready || !inspecting) return;
-  const params = new URLSearchParams({ token: marker.token, condition: marker.status.id });
-  await OBR.popover.open({
-    id: DETAIL,
-    url: `/detail.html?${params}`,
-    width: 350,
-    height: 390,
-    anchorReference: 'POSITION',
-    anchorPosition: { left: point.x + 16, top: point.y },
-    transformOrigin: { horizontal: 'LEFT', vertical: 'TOP' },
-  });
+  detailOperation = detailOperation.then(async () => {
+    if (request !== clickVersion) return;
+    if (!marker) {
+      await OBR.popover.close(DETAIL);
+      return;
+    }
+    const [width, height, point, scale] = await Promise.all([
+      OBR.viewport.getWidth(), OBR.viewport.getHeight(),
+      OBR.viewport.transformPoint(marker.position), OBR.viewport.getScale(),
+    ]);
+    if (request !== clickVersion || !ready || width <= 16 || height <= 16) return;
+    const params = new URLSearchParams({ token: marker.token, condition: marker.status.id });
+    const { height: maxHeight, ...placement } = detailPlacement(point, marker.size * scale / 2, width, height);
+    params.set('maxHeight', String(maxHeight));
+    await OBR.popover.open({
+      id: DETAIL,
+      url: `/detail.html?${params}`,
+      ...placement,
+      height: Math.min(240, maxHeight),
+      anchorReference: 'POSITION',
+      marginThreshold: 8,
+      disableClickAway: true,
+    });
+  }).catch(report);
+  return detailOperation;
 }
 
-function setInspecting(active) {
-  if (active === inspecting) return;
-  inspecting = active;
-  renderSoon();
-  if (!active) {
-    clickVersion++;
-    setHover(undefined);
-    void OBR.popover.close(DETAIL).catch(report);
-  }
+function showSelection(selection) {
+  if (!ready) return;
+  const id = selection?.length === 1 ? selection[0] : undefined;
+  if (id === selectedId) return;
+  selectedId = id;
+  void showDetails(markerDetails(id));
+}
+
+function updateMarkerWriter() {
+  // Only one connected GM writes these shared items, even with multiple GM windows open.
+  const writer = playerRole === 'GM' && connectionId && !party.some((player) =>
+    player.role === 'GM' && player.connectionId < connectionId);
+  if (Boolean(writer) === canWriteMarkers) return;
+  canWriteMarkers = Boolean(writer);
+  if (canWriteMarkers) renderSoon();
 }
 
 async function register() {
-  await OBR.tool.createMode({
-    id: MODE,
-    icons: [{ icon, label: 'ตรวจสถานะ', filter: { activeTools: [TOOL] } }],
-    cursors: [{ cursor: 'pointer', filter: { target: [{ key: ['metadata', MARKER_KEY], value: true }] } }],
-    preventDrag: { target: [{ key: ['metadata', MARKER_KEY], value: true }] },
-    onActivate: () => setInspecting(true),
-    onDeactivate: () => setInspecting(false),
-    onToolMove: (_, event) => {
-      const marker = markerTarget(event);
-      if (marker?.id !== hoveredId) setHover(marker);
-    },
-    onToolClick: (_, event) => { void inspectMarker(markerTarget(event)).catch(report); },
-    onToolDragStart: () => setHover(undefined),
-  });
-  await OBR.tool.create({ id: TOOL, icons: [{ icon, label: 'Condition Rings · ตรวจสถานะ' }], defaultMode: MODE });
-  OBR.tool.onToolChange((active) => setInspecting(active === TOOL));
-  await OBR.contextMenu.create({
+  void OBR.contextMenu.create({
     id: `${namespace}/menu`,
     icons: ['CHARACTER', 'MOUNT'].map((layer) => ({
       icon,
@@ -279,9 +250,18 @@ async function register() {
       const params = new URLSearchParams({ token: item.id });
       void OBR.popover.open({ id: PANEL, url: `/index.html?${params}`, width: 412, height: 620, anchorElementId: elementId }).catch(report);
     },
-  });
+  }).catch(report);
 
   OBR.scene.items.onChange(receiveItems);
+  OBR.player.onChange((player) => {
+    playerRole = player.role;
+    updateMarkerWriter();
+    showSelection(player.selection);
+  });
+  OBR.party.onChange((players) => {
+    party = players;
+    updateMarkerWriter();
+  });
   OBR.scene.onReadyChange((active) => void loadScene(active).catch(report));
   OBR.scene.grid.onChange((grid) => {
     if (grid.dpi && grid.dpi !== sceneDpi) {
@@ -289,6 +269,13 @@ async function register() {
       renderSoon();
     }
   });
+  const [role, connection, players] = await Promise.all([
+    OBR.player.getRole(), OBR.player.getConnectionId(), OBR.party.getPlayers(),
+  ]);
+  playerRole = role;
+  connectionId = connection;
+  party = players;
+  updateMarkerWriter();
   await loadScene(await OBR.scene.isReady());
 }
 

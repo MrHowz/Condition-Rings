@@ -1,10 +1,63 @@
-export const conditions = [
+import { extraStatuses } from './extra-statuses.js';
+
+const basicRules = 'https://www.dndbeyond.com/sources/dnd/br-2024';
+const glossary = `${basicRules}/rules-glossary`;
+const play = `${basicRules}/playing-the-game`;
+const spells = `${basicRules}/spell-descriptions`;
+const xanathar = 'https://www.dndbeyond.com/sources/dnd/xgte';
+const multiverse = 'https://www.dndbeyond.com/sources/dnd/motm';
+const spellSections = {
+  baned: 'Bane', blessed: 'Bless', blink: 'Blink', blur: 'Blur', confused: 'Confusion',
+  'bulls-strength': 'EnhanceAbility', 'cats-grace': 'EnhanceAbility', 'eagles-splendor': 'EnhanceAbility',
+  'foxs-cunning': 'EnhanceAbility', 'owls-wisdom': 'EnhanceAbility',
+  'divine-favor': 'DivineFavor', entangled: 'Entangle', hasted: 'Haste', hex: 'Hex', 'mage-armor': 'MageArmor',
+  'mirror-image': 'MirrorImage', sanctuary: 'Sanctuary', 'shield-of-faith': 'ShieldofFaith',
+  'spirit-guardians': 'SpiritGuardians', 'warding-bond': 'WardingBond',
+};
+
+const sourceDetails = {
+  advantage: ['Playing the Game · 2024', `${play}#AdvantageDisadvantage`],
+  disadvantage: ['Playing the Game · 2024', `${play}#AdvantageDisadvantage`],
+  'bleeding-out': ['Death Saving Throws · 2024', `${play}#DeathSavingThrows`],
+  dead: ['Rules Glossary · 2024', `${glossary}#Dead`],
+  'dodge-action': ['Rules Glossary · 2024', `${glossary}#DodgeAction`],
+  flying: ['Rules Glossary · 2024', `${glossary}#Flying`],
+  'holding-action': ['Rules Glossary · 2024', `${glossary}#ReadyAction`],
+  inspired: ['Playing the Game · 2024', `${play}#HeroicInspiration`],
+  'on-fire': ['Rules Glossary · 2024', `${glossary}#BurningHazard`],
+  possessed: ['Rules Glossary · 2024', `${glossary}#Possession`],
+  raging: ['Barbarian · 2024', `${basicRules}/character-classes#Barbarian`],
+  'reaction-used': ['Rules Glossary · 2024', `${glossary}#Reaction`],
+  stabilized: ['Stabilizing a Character · 2024', `${play}#StabilizingaCharacter`],
+  truesight: ['Rules Glossary · 2024', `${glossary}#Truesight`],
+  wounded: ['Rules Glossary · 2024', `${glossary}#Bloodied`],
+  'armor-of-agathys': ['Player’s Handbook · 2024', 'https://roll20.net/compendium/dnd5e/Spells%3AArmor%20of%20Agathys?expansion=32231'],
+  'compelled-duel': ['Player’s Handbook · 2024', 'https://roll20.net/compendium/dnd5e/Spells%3ACompelled%20Duel?expansion=32231'],
+  'bears-endurance': ['Player’s Handbook · 2014', 'https://www.dndbeyond.com/spells/2083-enhance-ability'],
+  'ancestral-protectors': ['Xanathar’s Guide to Everything · 2017', `${xanathar}/subclasses#PathoftheAncestralGuardian`],
+  'cause-of-fear': ['Xanathar’s Guide to Everything · 2017', 'https://dnd5e.wikidot.com/spell:cause-fear'],
+  'hexblades-curse': ['Xanathar’s Guide to Everything · 2017', `${xanathar}/subclasses#TheHexblade`],
+  'insightful-fighting': ['Xanathar’s Guide to Everything · 2017', `${xanathar}/subclasses#Inquisitive`],
+  'slayers-prey': ['Xanathar’s Guide to Everything · 2017', `${xanathar}/subclasses#MonsterSlayer`],
+  'symbiotic-entity': ['Tasha’s Cauldron of Everything · 2020', 'https://www.dndbeyond.com/sources/dnd/tcoe'],
+  'shell-defense': ['Monsters of the Multiverse · 2022', `${multiverse}/fantastical-races-continued#Tortle`],
+  shifted: ['Monsters of the Multiverse · 2022', `${multiverse}/fantastical-races-continued#Shifter`],
+};
+
+function statusSource(id) {
+  const details = sourceDetails[id];
+  if (details) return { label: details[0], url: details[1] };
+  if (spellSections[id]) return { label: 'Spell Descriptions · 2024', url: `${spells}#${spellSections[id]}` };
+  return { label: 'เครื่องหมายช่วยติดตามในแอป' };
+}
+
+const coreConditions = [
   ['blinded', 'Blinded', 'ตาบอด', '#8ebcf8', 'มองไม่เห็น', [
     'มองไม่เห็น และพลาด Ability Check ที่ต้องอาศัยการมองเห็นโดยอัตโนมัติ',
     'คุณโจมตีด้วย Disadvantage ส่วนการโจมตีใส่คุณได้ Advantage',
   ]],
   ['charmed', 'Charmed', 'ถูกเสน่ห์', '#f6a3ba', 'โจมตีผู้ใช้เสน่ห์ไม่ได้', [
-    'โจมตีผู้ที่ทำให้คุณติดสถานะนี้ไม่ได้ และเลือกเขาเป็นเป้าหมายของความสามารถหรือเวทที่สร้างความเสียหายไม่ได้',
+    'โจมตีผู้ที่ทำให้คุณติดสถานะนี้ไม่ได้ และเลือกเขาเป็นเป้าหมายของความสามารถหรือผลเวทมนตร์ที่สร้างความเสียหายไม่ได้',
     'ผู้ใช้เสน่ห์ได้ Advantage ใน Ability Check ที่ใช้ปฏิสัมพันธ์ทางสังคมกับคุณ',
   ]],
   ['deafened', 'Deafened', 'หูหนวก', '#b6bff2', 'ไม่ได้ยินเสียง', [
@@ -23,6 +76,7 @@ export const conditions = [
     'Speed เป็น 0 และเพิ่มขึ้นไม่ได้',
     'โจมตีด้วย Disadvantage เมื่อเป้าหมายเป็นคนอื่นที่ไม่ได้จับคุณอยู่',
     'ผู้จับลากหรืออุ้มคุณได้ โดยเสียการเคลื่อนที่เพิ่ม 1 ฟุตต่อทุกฟุต เว้นแต่คุณเป็น Tiny หรือเล็กกว่าผู้จับอย่างน้อย 2 ขนาด',
+    'ใช้ Action เช็ก Strength (Athletics) หรือ Dexterity (Acrobatics) เทียบ DC การหลุด สำเร็จแล้วหลุด การจับจบด้วยหากผู้จับปล่อย ติด Incapacitated หรือคุณพ้นระยะจับ',
   ]],
   ['incapacitated', 'Incapacitated', 'หมดความสามารถ', '#ff9f91', 'ใช้ Action หรือ Reaction ไม่ได้', [
     'ใช้ Action, Bonus Action หรือ Reaction ไม่ได้ และพูดไม่ได้',
@@ -62,17 +116,35 @@ export const conditions = [
     'การโจมตีใส่คุณได้ Advantage',
   ]],
   ['unconscious', 'Unconscious', 'หมดสติ', '#c0b6ff', 'หมดสติและล้มคว่ำ', [
-    'ติด Incapacitated และ Prone ทำของที่ถืออยู่ตก Speed เป็น 0 และเพิ่มขึ้นไม่ได้',
+    'ติด Incapacitated และ Prone ทำของที่ถืออยู่ตก Speed เป็น 0 และเพิ่มขึ้นไม่ได้ เมื่อฟื้นสติยังคง Prone',
     'ไม่รับรู้สิ่งรอบตัว และพลาด Strength กับ Dexterity Saving Throw อัตโนมัติ',
     'การโจมตีใส่คุณได้ Advantage และเป็น Critical Hit หากโจมตีโดนจากระยะ 5 ฟุต',
   ]],
   ['concentration', 'Concentration', 'กำลังคงสมาธิ', '#88e9d4', 'เสียหายแล้วต้องทอยเซฟ CON', [
     'เมื่อรับความเสียหาย ทอย Constitution Saving Throw เพื่อคงสมาธิ ใช้ DC สูงกว่าระหว่าง 10 กับครึ่งหนึ่งของความเสียหาย (ปัดลง) สูงสุด DC 30',
-    'สมาธิสิ้นสุดเมื่อเริ่มร่ายเวทหรือเปิดใช้ผลอื่นที่ต้องคงสมาธิ เมื่อ Incapacitated หรือเสียชีวิต และยุติเองได้โดยไม่ใช้ Action',
+    'สมาธิสิ้นสุดเมื่อเริ่มร่ายเวทหรือเปิดใช้ผลอื่นที่ต้องคงสมาธิ เมื่อ Incapacitated หรือเสียชีวิต คุณยุติสมาธิเองได้ทุกเวลาโดยไม่ใช้ Action และผลที่พึ่งสมาธิจะสิ้นสุดตาม',
   ]],
-].map(([id, name, thai, color, summary, effects]) => ({ id, name, thai, color, summary, effects }));
+].map(([id, name, thai, color, summary, effects]) => ({
+  id, name, thai, color, summary, effects, source: { label: 'Rules Glossary · 2024', url: `${glossary}#${name}${id === 'concentration' ? '' : 'Condition'}` },
+}));
+
+const categoryColors = {
+  roll: '#abd8ff',
+  feature: '#f1c478',
+  spell: '#bfb5ff',
+  legacy: '#e7b0f0',
+  marker: '#a1dfc9',
+};
+
+export const conditions = [
+  ...coreConditions,
+  ...extraStatuses.map(([id, name, thai, kind, summary, ...effects]) => ({
+    id, name, thai, summary, color: categoryColors[kind], effects, source: statusSource(id),
+  })),
+];
 
 export const byId = new Map(conditions.map((condition) => [condition.id, condition]));
-export const iconUrl = (id) => new URL(`/badges/${id}.png`, window.location.origin).href;
+export const extensionIconUrl = () => new URL('/condition-rings-logo.png?v=mono-outline', window.location.origin).href;
+const repairedIcons = new Set(['charmed', 'frightened', 'unconscious']);
+export const iconUrl = (id) => new URL(`/badges/v2/${id}.png?v=${repairedIcons.has(id) ? 'uncropped' : 'original150'}`, window.location.origin).href;
 export const badgeImageUrl = ({ id, level }) => iconUrl(id === 'exhaustion' ? `${id}-${level}` : id);
-export const glossary = 'https://www.dndbeyond.com/sources/dnd/br-2024/rules-glossary';
