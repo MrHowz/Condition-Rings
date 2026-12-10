@@ -16,9 +16,9 @@ npm run dev
 ## ลองใน Owlbear Rodeo
 
 1. เปิดเซิร์ฟเวอร์ค้างไว้ เพิ่ม Custom Extension ในโปรไฟล์ด้วย URL `http://localhost:5173/manifest.json` แล้วเปิดใช้ในห้องทดสอบ
-2. เปิดฉากและเลือก Token เดี่ยวบนเลเยอร์ Character หรือ Mount จากนั้นกด **Condition Rings · สถานะ** ในเมนูบน Token หรือกดไอคอน Extension ด้านบน
+2. เปิดฉากและเลือก Token เดี่ยวบนเลเยอร์ Character หรือ Mount จากนั้นกด **Condition Rings** ในเมนูของ Token หรือใช้ปุ่มลัดที่ปรากฏใกล้ Token ที่เลือก
 3. ทั้ง GM และผู้เล่นใช้ `+` เพื่อเพิ่มสถานะและ `−` เพื่อเอาออก เปิดการ์ด Exhaustion เพื่อปรับระดับ 1–6 ผู้เล่นแก้ได้บนโทเคนที่มองเห็นและได้รับสิทธิ์ Update ของเลเยอร์ Character หรือ Mount ใน Player Permissions หากเปิด Owner Only ผู้เล่นจะแก้สถานะ Character ได้เฉพาะโทเคนของตนเอง ผู้เล่นยังอ่านรายละเอียดสถานะบนโทเคนที่มองเห็นได้ [คู่มือสิทธิ์ของ Owlbear Rodeo](https://docs.owlbear.rodeo/docs/permissions/)
-4. เลือกไอคอนสถานะเพื่อเปิดการ์ดกฎข้างไอคอน ใช้เมนู **Condition Rings · สถานะ** ของ Token เพื่อดูหรือแก้รายการทั้งหมด
+4. ดับเบิลคลิกไอคอนสถานะบนแผนที่เพื่อเปิดการ์ดกฎ ใช้เมนู **Condition Rings** ของ Token เพื่อดูหรือแก้รายการทั้งหมด
 
 ## Deploy ด้วย GitHub และ Cloudflare Pages
 
@@ -48,7 +48,7 @@ Pages ใช้ Node.js เวอร์ชันที่ระบุใน `.no
 
 ## ขอบเขตต้นแบบ
 
-- มี 65 รายการ รวม 15 Condition ของ D&D 2024, Concentration, ผลเวท, ความสามารถ และเครื่องหมายติดตามที่กำหนดได้ตามกติกาโต๊ะ รายการ Enhance Ability แบบแยกประเภทติดป้ายรุ่น 2014 ในคำอธิบาย
+- มี 78 รายการ รวม 15 Condition ของ D&D 2024, Concentration, ผลเวท, ความสามารถ และเครื่องหมายติดตามที่กำหนดได้ตามกติกาโต๊ะ รายการ Enhance Ability แบบแยกประเภทติดป้ายรุ่น 2014 ในคำอธิบาย
 - ภาพในวงมาจากชุดไอคอนของ JinxShadow ใน dnd5e-status-icons วง Dead ใช้ภาพหัวกะโหลกของ Condition Rings เพราะชุดต้นทางอ้างถึงภาพของ Foundry โดยตรง [ชุดต้นทาง](https://github.com/orangetruth/dnd5e-status-icons)
 - สถานะถูกเก็บไว้ใน metadata ของ Token โดย Extension ฝั่ง GM สร้างไอคอนเป็น Image Item ในเลเยอร์ Attachment ของ Scene ผู้เล่นในห้องเห็น Item เดียวกันเมื่อเข้าถึง URL ของรูปได้ เมื่อซ่อน Token ไอคอนจะซ่อนตาม แก้สถานะจากแผง Condition Rings เพื่อให้ Item ตรงกับสถานะของ Token
 - ผู้ใช้เพิ่ม ลบ และปรับระดับเองระหว่างเล่น การเปลี่ยนสถานะไม่แก้ค่าสเตตัสและไม่คำนวณระยะเวลาของเวท

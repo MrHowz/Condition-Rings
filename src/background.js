@@ -19,6 +19,8 @@ let party = [];
 let sceneVersion = 0;
 let requested = false;
 let rendering = false;
+let markerRetry;
+let markerFailures = 0;
 let tokens = [];
 let itemsRevision = 0;
 let sceneDpi = 150;
@@ -110,16 +112,38 @@ function markerChanges(item, marker) {
 
 function renderSoon() {
   requested = true;
-  if (rendering || !ready || !canWriteMarkers) return;
+  if (rendering || markerRetry !== undefined || !ready || !canWriteMarkers) return;
   void renderMarkers();
+}
+
+function retryMarkers(version, error) {
+  report(error);
+  if (version !== sceneVersion || !ready || !canWriteMarkers || markerFailures >= 3) return;
+  const delay = 250 * 2 ** markerFailures++;
+  const retry = setTimeout(async () => {
+    const revision = itemsRevision;
+    try {
+      const items = await OBR.scene.items.getItems();
+      if (markerRetry !== retry || version !== sceneVersion || !ready || !canWriteMarkers) return;
+      markerRetry = undefined;
+      if (revision === itemsRevision) receiveItems(items);
+      else renderSoon();
+    } catch (error) {
+      if (markerRetry !== retry || version !== sceneVersion || !ready || !canWriteMarkers) return;
+      markerRetry = undefined;
+      retryMarkers(version, error);
+    }
+  }, delay);
+  markerRetry = retry;
 }
 
 async function renderMarkers() {
   rendering = true;
+  let version = sceneVersion;
   try {
     while (requested && ready && canWriteMarkers) {
       requested = false;
-      const version = sceneVersion;
+      version = sceneVersion;
       const desired = desiredMarkers();
       const removed = [];
       const updates = new Map();
@@ -152,9 +176,10 @@ async function renderMarkers() {
       if (added.length) await OBR.scene.items.addItems(added);
       if (version !== sceneVersion || !canWriteMarkers) continue;
       added.forEach((item) => markers.set(item.id, item));
+      markerFailures = 0;
     }
   } catch (error) {
-    report(error);
+    retryMarkers(version, error);
   } finally {
     rendering = false;
     if (requested && ready && canWriteMarkers) renderSoon();
@@ -173,6 +198,9 @@ function receiveItems(items) {
 
 async function loadScene(active) {
   const version = ++sceneVersion;
+  clearTimeout(markerRetry);
+  markerRetry = undefined;
+  markerFailures = 0;
   const revision = itemsRevision;
   const selectionAtStart = selectionRevision;
   ready = false;
@@ -260,10 +288,14 @@ async function positionQuickButton() {
   }
 }
 
-function openPanel(tokenId, anchor) {
+async function openPanel(tokenId, anchor) {
+  const version = sceneVersion;
+  const [width, height] = await Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight()]);
+  if (!ready || version !== sceneVersion || width <= 16 || height <= 16) return;
   const params = new URLSearchParams({ token: tokenId });
   return OBR.popover.open({
-    id: PANEL, url: `/index.html?${params}`, width: 412, height: 620, ...anchor,
+    id: PANEL, url: `/index.html?${params}`, width: Math.min(412, width - 16),
+    height: Math.min(620, height - 16), marginThreshold: 8, ...anchor,
   });
 }
 
@@ -333,6 +365,11 @@ function updateMarkerWriter() {
   if (Boolean(writer) === canWriteMarkers) return;
   canWriteMarkers = Boolean(writer);
   if (canWriteMarkers) renderSoon();
+  else {
+    clearTimeout(markerRetry);
+    markerRetry = undefined;
+    markerFailures = 0;
+  }
 }
 
 async function register() {

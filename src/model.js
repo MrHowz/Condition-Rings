@@ -33,17 +33,18 @@ export function statusesOf(item) {
 }
 
 export function writeStatus(item, id, enabled, level = 1) {
-  const statuses = statusesOf(item);
-  const index = statuses.findIndex((entry) => entry.id === id);
+  if (!byId.has(id)) return;
+  const stored = item.metadata[STATUS_KEY];
+  const statuses = Array.isArray(stored) ? [...stored] : [];
+  const index = statuses.findIndex((entry) => entry?.id === id);
+  const remaining = statuses.filter((entry) => entry?.id !== id);
   if (enabled) {
-    const status = id === 'exhaustion' ? { id, level } : { id };
-    if (index < 0) statuses.push(status);
-    else statuses[index] = status;
-  } else if (index >= 0) {
-    statuses.splice(index, 1);
+    const status = { ...statuses[index], id };
+    if (id === 'exhaustion') status.level = Number.isInteger(level) ? Math.max(1, Math.min(6, level)) : 1;
+    remaining.splice(index < 0 ? remaining.length : index, 0, status);
   }
 
-  if (statuses.length) item.metadata[STATUS_KEY] = statuses;
+  if (remaining.length) item.metadata[STATUS_KEY] = remaining;
   else delete item.metadata[STATUS_KEY];
 }
 

@@ -1,6 +1,6 @@
 import OBR from '@owlbear-rodeo/sdk';
 import { byId, conditions, extensionIconUrl, mapBadgeImageUrl } from './conditions.js';
-import { PANEL, canEditToken, isToken, ringLayout, statusesOf, writeStatus } from './model.js';
+import { PANEL, canEditToken, isToken, namespace, ringLayout, statusesOf, writeStatus } from './model.js';
 import { badge, conditionCard } from './view.js';
 import { followTheme } from './theme.js';
 import './style.css';
@@ -224,13 +224,16 @@ async function changeCondition(id, enabled, level) {
     announce('');
     try {
       let canSave = false;
-      await OBR.scene.items.updateItems([tokenId], (items) => {
+      const version = refreshVersion;
+      const save = () => OBR.scene.items.updateItems([tokenId], (items) => {
         for (const item of items) {
-          if (!state.sceneReady || !canEditToken(item, player, permissions)) continue;
+          if (version !== refreshVersion || !state.sceneReady || !canEditToken(item, player, permissions)) continue;
           canSave = true;
           writeStatus(item, id, enabled, level);
         }
       });
+      if (navigator.locks) await navigator.locks.request(`${namespace}/edit/${tokenId}`, save);
+      else await save();
       if (!canSave) announce('โทเคนไม่อยู่ในฉากแล้ว หรือคุณไม่มีสิทธิ์แก้ไข');
     } catch (error) {
       console.error('Condition Rings', error);
@@ -251,7 +254,8 @@ function handleClick(event) {
       document.querySelector('#search').value = '';
       setFilter(true);
     }
-    state.condition = state.condition === read ? undefined : read || map;
+    const id = read || map;
+    state.condition = state.condition === id ? undefined : id;
     render();
     if (state.condition) app.querySelector(`[data-read="${state.condition}"]`)?.scrollIntoView({ block: 'nearest' });
   } else if (filter) {
@@ -278,16 +282,23 @@ function setFilter(activeOnly) {
 let latestItems = [];
 let itemsRevision = 0;
 let refreshVersion = 0;
+let lastRenderedSceneReady = false;
 let player;
 let permissions = [];
 
 function applyToken() {
   const token = state.sceneReady ? latestItems.find((item) => item.id === fixedToken && isToken(item)
     && (item.visible || player?.role === 'GM')) : undefined;
-  if (token?.id !== state.token?.id) state.condition = undefined;
+  const previous = state.token;
+  const editable = canEditToken(token, player, permissions);
+  const sceneReadyChanged = lastRenderedSceneReady !== state.sceneReady;
+  if (token?.id !== previous?.id) state.condition = undefined;
+  const shouldRender = sceneReadyChanged || token?.id !== previous?.id || token?.name !== previous?.name
+    || editable !== state.editable || JSON.stringify(statusesOf(token)) !== JSON.stringify(statusesOf(previous));
   state.token = token;
-  state.editable = canEditToken(token, player, permissions);
-  render();
+  state.editable = editable;
+  lastRenderedSceneReady = state.sceneReady;
+  if (shouldRender) render();
 }
 
 async function refreshScene(active) {

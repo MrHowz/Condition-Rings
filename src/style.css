@@ -188,6 +188,7 @@ h1, h2, p { margin: 0; }
 
 @media (max-width: 740px) {
   .demo #app { grid-template-columns: 1fr; padding: 10px; gap: 10px; }
-  .map-grid { height: 345px; }
+  .demo .panel { height: clamp(360px, 70dvh, 650px); }
+  .map-grid { height: clamp(205px, 34dvh, 300px); }
   .board-heading { padding: 12px 16px; }
 }
