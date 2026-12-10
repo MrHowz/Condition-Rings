@@ -155,16 +155,24 @@ export const conditions = [
 
 export const byId = new Map(conditions.map((condition) => [condition.id, condition]));
 export const extensionIconUrl = () => new URL('/condition-rings-logo.png?v=mono-outline', window.location.origin).href;
-const revelationIcons = new Set(['radiant-soul', 'radiant-consumption', 'necrotic-shroud']);
-const revelationVersion = 'celestial-revelation';
+const statusArtworkVersions = new Map([
+  ...['frenzied-rage', 'disguised', 'wildshape', 'suffocating'].map((id) => [id, 'status-artwork-4']),
+  ['slowed', 'status-artwork-5'],
+  ['heroism', 'status-artwork-7'],
+  ...['death-ward', 'shield'].map((id) => [id, 'status-artwork-8']),
+  ['bladesong', 'status-artwork-9'],
+  ['radiant-soul', 'status-artwork-13'],
+  ...['absorb-elements', 'radiant-consumption', 'necrotic-shroud'].map((id) => [id, 'status-artwork-18']),
+  ['hexblades-curse', 'status-artwork-25'],
+]);
 const iconVersions = new Map([
   ['charmed', 'uncropped'],
   ['frightened', 'uncropped'],
   ['unconscious', 'uncropped'],
   ['dead', 'mono-skull'],
-  ...Array.from(revelationIcons, (id) => [id, revelationVersion]),
+  ...statusArtworkVersions,
 ]);
 export const iconUrl = (id) => new URL(`/badges/v2/${id}.png?v=${iconVersions.get(id) ?? 'original150'}`, window.location.origin).href;
 const badgeId = ({ id, level }) => id === 'exhaustion' ? `${id}-${level}` : id;
 export const badgeImageUrl = (status) => iconUrl(badgeId(status));
-export const mapBadgeImageUrl = (status) => new URL(`/badges/framed/${badgeId(status)}.png?v=${revelationIcons.has(status.id) ? revelationVersion : 'centered'}`, window.location.origin).href;
+export const mapBadgeImageUrl = (status) => new URL(`/badges/framed/${badgeId(status)}.png?v=${statusArtworkVersions.get(status.id) ?? 'centered'}`, window.location.origin).href;
