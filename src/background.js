@@ -147,6 +147,7 @@ async function renderMarkers() {
       const desired = desiredMarkers();
       const removed = [];
       const updates = new Map();
+      const changedItems = [];
 
       for (const item of [...markers.values()].sort((a, b) => a.id.localeCompare(b.id))) {
         const key = markerKey(item.attachedTo, item.metadata[MARKER_CONDITION_KEY]);
@@ -157,24 +158,33 @@ async function renderMarkers() {
         }
         desired.delete(key);
         const changes = markerChanges(item, next);
-        if (Object.keys(changes).length) updates.set(item.id, changes);
-      }
-
-      if (removed.length) await OBR.scene.items.deleteItems(removed);
-      if (version !== sceneVersion || !canWriteMarkers) continue;
-      removed.forEach((id) => markers.delete(id));
-      if (updates.size) {
-        await OBR.scene.items.updateItems([...updates.keys()], (drafts) => {
-          for (const draft of drafts) Object.assign(draft, updates.get(draft.id));
-        });
-        if (version !== sceneVersion || !canWriteMarkers) continue;
-        for (const [id, changes] of updates) {
-          if (markers.has(id)) markers.set(id, { ...markers.get(id), ...changes });
+        if (Object.keys(changes).length) {
+          changedItems.push(item);
+          updates.set(item.id, changes);
         }
       }
+
       const added = [...desired.values()].map(markerItem);
-      if (added.length) await OBR.scene.items.addItems(added);
+      // These operations affect distinct badges. Send them together so an
+      // icon can appear or disappear while the remaining icons reposition.
+      const writes = [];
+      if (removed.length) writes.push(OBR.scene.items.deleteItems(removed));
+      if (added.length) writes.push(OBR.scene.items.addItems(added));
+      if (changedItems.length) {
+        writes.push(OBR.scene.items.updateItems(changedItems, (drafts) => {
+          for (const draft of drafts) Object.assign(draft, updates.get(draft.id));
+        }));
+      }
+      if (writes.length) {
+        const results = await Promise.allSettled(writes);
+        const failure = results.find((result) => result.status === 'rejected');
+        if (failure) throw failure.reason;
+      }
       if (version !== sceneVersion || !canWriteMarkers) continue;
+      removed.forEach((id) => markers.delete(id));
+      for (const [id, changes] of updates) {
+        if (markers.has(id)) markers.set(id, { ...markers.get(id), ...changes });
+      }
       added.forEach((item) => markers.set(item.id, item));
       markerFailures = 0;
     }

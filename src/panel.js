@@ -10,6 +10,7 @@ const demo = !OBR.isAvailable;
 const fixedToken = new URLSearchParams(location.search).get('token');
 const example = { id: 'demo', name: 'นักเดินทางแห่ง Ten-Towns', metadata: {} };
 const initialConditions = [['exhaustion', 2], ['poisoned'], ['concentration']];
+let catalogImages;
 const searchText = (text) => text.toLowerCase().replace(/[’']/g, '').trim();
 for (const [id, level] of initialConditions) writeStatus(example, id, true, level);
 
@@ -70,6 +71,16 @@ function setup() {
     document.querySelector('#panel-content').scrollTop = 0;
   });
   app.addEventListener('click', handleClick);
+  if ('IntersectionObserver' in window) {
+    catalogImages = new IntersectionObserver((entries, observer) => {
+      for (const { isIntersecting, target } of entries) {
+        if (!isIntersecting || !target.isConnected) continue;
+        target.src = target.dataset.src;
+        delete target.dataset.src;
+        observer.unobserve(target);
+      }
+    }, { root: document.querySelector('#panel-content'), rootMargin: '112px 0px' });
+  }
   if (demo) setupDrag();
   render();
 }
@@ -99,6 +110,7 @@ function render() {
 
 function renderCatalog() {
   const list = document.querySelector('#conditions');
+  catalogImages?.disconnect();
   if (!state.token) {
     list.replaceChildren();
     return;
@@ -121,6 +133,9 @@ function renderCatalog() {
   list.innerHTML = matches.length
     ? group('ติดอยู่บนโทเคน', activeMatches) + group(state.editable ? 'เพิ่มสถานะ' : 'สถานะอื่น ๆ', availableMatches)
     : `<p class="empty">${query ? 'ไม่พบสถานะที่ตรงกับคำค้น' : 'โทเคนนี้ยังไม่มีสถานะ'}</p>`;
+  if (catalogImages) {
+    for (const image of list.querySelectorAll('img[data-src]')) catalogImages.observe(image);
+  }
 }
 
 function catalogRow(condition, status) {
@@ -131,7 +146,7 @@ function catalogRow(condition, status) {
   return `<div class="catalog-entry">
     <div class="condition-row ${status ? 'active' : ''}">
       <button type="button" class="read" data-read="${id}" aria-controls="info-${id}" aria-expanded="${expanded}">
-        ${badge(id, status)}
+        ${badge(id, status, { lazy: Boolean(catalogImages) && !status })}
         <span><strong lang="en">${name}</strong><small>${thai}${status?.level ? ` · ระดับ ${status.level}` : ''}</small></span>
         <span class="row-chevron" aria-hidden="true"></span>
       </button>
@@ -213,15 +228,23 @@ function announce(text) {
   message.hidden = !text;
 }
 
+function setSaving(pending) {
+  state.pending = pending;
+  for (const button of app.querySelectorAll('[data-toggle], [data-delta]')) {
+    if (pending) button.setAttribute('aria-disabled', 'true');
+    else button.removeAttribute('aria-disabled');
+  }
+}
+
 async function changeCondition(id, enabled, level) {
   if (!state.token || !state.editable || state.pending) return;
   const tokenId = state.token.id;
   if (demo) {
     writeStatus(example, id, enabled, level);
-  } else {
-    state.pending = true;
     render();
-    announce('');
+  } else {
+    setSaving(true);
+    announce('กำลังบันทึกสถานะ…');
     try {
       let canSave = false;
       const version = refreshVersion;
@@ -234,15 +257,14 @@ async function changeCondition(id, enabled, level) {
       });
       if (navigator.locks) await navigator.locks.request(`${namespace}/edit/${tokenId}`, save);
       else await save();
-      if (!canSave) announce('โทเคนไม่อยู่ในฉากแล้ว หรือคุณไม่มีสิทธิ์แก้ไข');
+      announce(canSave ? '' : 'โทเคนไม่อยู่ในฉากแล้ว หรือคุณไม่มีสิทธิ์แก้ไข');
     } catch (error) {
       console.error('Condition Rings', error);
       announce('บันทึกสถานะไม่ได้ ลองใหม่อีกครั้ง');
     } finally {
-      state.pending = false;
+      setSaving(false);
     }
   }
-  render();
 }
 
 function handleClick(event) {
@@ -279,7 +301,7 @@ function setFilter(activeOnly) {
   app.querySelector('[data-filter="all"]').setAttribute('aria-pressed', String(!activeOnly));
 }
 
-let latestItems = [];
+let latestToken;
 let itemsRevision = 0;
 let refreshVersion = 0;
 let lastRenderedSceneReady = false;
@@ -287,8 +309,8 @@ let player;
 let permissions = [];
 
 function applyToken() {
-  const token = state.sceneReady ? latestItems.find((item) => item.id === fixedToken && isToken(item)
-    && (item.visible || player?.role === 'GM')) : undefined;
+  const token = state.sceneReady && isToken(latestToken)
+    && (latestToken.visible || player?.role === 'GM') ? latestToken : undefined;
   const previous = state.token;
   const editable = canEditToken(token, player, permissions);
   const sceneReadyChanged = lastRenderedSceneReady !== state.sceneReady;
@@ -305,11 +327,11 @@ async function refreshScene(active) {
   const version = ++refreshVersion;
   const revision = itemsRevision;
   state.sceneReady = active;
-  if (active) {
-    const items = await OBR.scene.items.getItems();
+  if (active && fixedToken) {
+    const [token] = await OBR.scene.items.getItems([fixedToken]);
     if (version !== refreshVersion) return;
-    if (revision === itemsRevision) latestItems = items;
-  } else latestItems = [];
+    if (revision === itemsRevision) latestToken = token;
+  } else latestToken = undefined;
   applyToken();
 }
 
@@ -326,18 +348,18 @@ async function connect() {
   });
   OBR.scene.items.onChange((items) => {
     itemsRevision++;
-    latestItems = items;
+    latestToken = items.find(({ id }) => id === fixedToken);
     applyToken();
   });
   OBR.scene.onReadyChange((active) => void refreshScene(active).catch(connectionError));
   const version = refreshVersion;
-  const [id, role, initialPermissions, ready] = await Promise.all([
-    OBR.player.getId(), OBR.player.getRole(), OBR.room.getPermissions(), OBR.scene.isReady(),
+  const [role, initialPermissions] = await Promise.all([
+    OBR.player.getRole(), OBR.room.getPermissions(),
+    OBR.scene.isReady().then((ready) => version === refreshVersion ? refreshScene(ready) : undefined),
   ]);
-  player ??= { id, role };
+  player ??= { id: OBR.player.id, role };
   if (!receivedPermissions) permissions = initialPermissions;
-  if (version === refreshVersion) await refreshScene(ready);
-  else applyToken();
+  applyToken();
 }
 
 function connectionError(error) {

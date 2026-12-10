@@ -1,8 +1,8 @@
 import { badgeImageUrl, iconUrl } from './conditions.js';
 
-export function badge(id, status, extraClass = '') {
+export function badge(id, status, { lazy = false } = {}) {
   const url = status ? badgeImageUrl(status) : iconUrl(id);
-  return `<img class="badge ${extraClass}" src="${url}" alt="" draggable="false">`;
+  return `<img class="badge" ${lazy ? 'data-src' : 'src'}="${url}" alt="" width="150" height="150" draggable="false" decoding="async">`;
 }
 
 export function conditionCard(condition, status) {
