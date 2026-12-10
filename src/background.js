@@ -5,7 +5,7 @@ import {
   detailPlacement, isToken, namespace, ringLayout, statusesOf, tokenCircle,
 } from './model.js';
 
-const BADGE_PIXELS = 150;
+const BADGE_PIXELS = 384;
 const QUICK_SIZE = 32;
 const icon = extensionIconUrl();
 let ready = false;

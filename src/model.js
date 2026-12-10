@@ -58,9 +58,10 @@ export function tokenCircle(item, sceneDpi) {
 }
 
 export function ringLayout({ x, y, width, height, size, rotation = 0 }, count) {
-  const step = 2 * Math.PI / Math.max(16, count);
+  const step = 2 * Math.PI / Math.max(22, count);
   const start = -3 * Math.PI / 4;
-  const fittingRadius = count > 1 ? (size * 1.05) / (2 * Math.sin(step / 2)) : 0;
+  // Visible artwork fits inside 86% of the transparent badge canvas.
+  const fittingRadius = count > 1 ? (size * 0.91) / (2 * Math.sin(step / 2)) : 0;
   const edgeClearance = size / 2 + size * 0.06;
   const radiusX = Math.max(width / 2 + edgeClearance, fittingRadius);
   const radiusY = Math.max(height / 2 + edgeClearance, fittingRadius);

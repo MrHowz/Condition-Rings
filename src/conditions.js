@@ -156,7 +156,8 @@ export const conditions = [
 export const byId = new Map(conditions.map((condition) => [condition.id, condition]));
 export const extensionIconUrl = () => new URL('/condition-rings-logo.png?v=mono-outline', window.location.origin).href;
 const statusArtworkVersions = new Map([
-  ...['frenzied-rage', 'disguised', 'wildshape', 'suffocating'].map((id) => [id, 'status-artwork-4']),
+  ...['frenzied-rage', 'disguised', 'suffocating'].map((id) => [id, 'status-artwork-4']),
+  ['wildshape', 'status-artwork-28'],
   ['slowed', 'status-artwork-5'],
   ['heroism', 'status-artwork-7'],
   ...['death-ward', 'shield'].map((id) => [id, 'status-artwork-8']),
@@ -175,4 +176,4 @@ const iconVersions = new Map([
 export const iconUrl = (id) => new URL(`/badges/v2/${id}.png?v=${iconVersions.get(id) ?? 'original150'}`, window.location.origin).href;
 const badgeId = ({ id, level }) => id === 'exhaustion' ? `${id}-${level}` : id;
 export const badgeImageUrl = (status) => iconUrl(badgeId(status));
-export const mapBadgeImageUrl = (status) => new URL(`/badges/framed/${badgeId(status)}.png?v=${statusArtworkVersions.get(status.id) ?? 'centered'}`, window.location.origin).href;
+export const mapBadgeImageUrl = (status) => new URL(`/badges/framed/${badgeId(status)}.png?v=frameless-384-${statusArtworkVersions.get(status.id) ?? 'original'}`, window.location.origin).href;
