@@ -4,9 +4,10 @@ const basicRules = 'https://www.dndbeyond.com/sources/dnd/br-2024';
 const glossary = `${basicRules}/rules-glossary`;
 const play = `${basicRules}/playing-the-game`;
 const spells = `${basicRules}/spell-descriptions`;
+const classes = `${basicRules}/character-classes`;
 const xanathar = 'https://www.dndbeyond.com/sources/dnd/xgte';
 const multiverse = 'https://www.dndbeyond.com/sources/dnd/motm';
-const aasimar = 'https://dnd2024.wikidot.com/species:aasimar';
+const aasimar = ['Player’s Handbook 2024 · Aasimar · หน้า 186', 'https://roll20.net/compendium/dnd5e/Races:Aasimar?expansion=32231&iframe=true'];
 const spellSections = {
   baned: 'Bane', blessed: 'Bless', blink: 'Blink', blur: 'Blur', confused: 'Confusion',
   'bulls-strength': 'EnhanceAbility', 'cats-grace': 'EnhanceAbility', 'eagles-splendor': 'EnhanceAbility',
@@ -20,12 +21,12 @@ const spellSections = {
 const sourceDetails = {
   'absorb-elements': ['Absorb Elements · Legacy', 'https://www.dndbeyond.com/spells/2368-absorb-elements'],
   bladesong: ['Heroes of Faerûn · 2025', 'https://dnd2024.wikidot.com/wizard:bladesinger#toc0'],
-  'frenzied-rage': ['Path of the Berserker · 2024', 'https://rollcamp.com/compendium/features/frenzy'],
-  'radiant-soul': ['Player’s Handbook 2024 · Aasimar · หน้า 186', 'https://roll20.net/compendium/dnd5e/Races:Aasimar?expansion=32231&iframe=true'],
-  'radiant-consumption': ['Aasimar · 2024', aasimar],
-  'necrotic-shroud': ['Aasimar · 2024', aasimar],
+  'frenzied-rage': ['Path of the Berserker · 2024', `${classes}#Level3Frenzy`],
+  'radiant-soul': aasimar,
+  'radiant-consumption': aasimar,
+  'necrotic-shroud': aasimar,
   suffocating: ['Rules Glossary · 2024', `${glossary}#SuffocationHazard`],
-  wildshape: ['Wild Shape · 2024', 'https://www.dndbeyond.com/posts/1755-the-2024-circle-of-the-moon-druid-and-changes-to'],
+  wildshape: ['Druid · 2024', `${classes}#Level2WildShape`],
   advantage: ['Playing the Game · 2024', `${play}#AdvantageDisadvantage`],
   disadvantage: ['Playing the Game · 2024', `${play}#AdvantageDisadvantage`],
   'bleeding-out': ['Death Saving Throws · 2024', `${play}#DeathSavingThrows`],
@@ -36,7 +37,7 @@ const sourceDetails = {
   inspired: ['Playing the Game · 2024', `${play}#HeroicInspiration`],
   'on-fire': ['Rules Glossary · 2024', `${glossary}#BurningHazard`],
   possessed: ['Rules Glossary · 2024', `${glossary}#Possession`],
-  raging: ['Barbarian · 2024', `${basicRules}/character-classes#Barbarian`],
+  raging: ['Barbarian · 2024', `${classes}#Level1Rage`],
   'reaction-used': ['Rules Glossary · 2024', `${glossary}#Reaction`],
   stabilized: ['Stabilizing a Character · 2024', `${play}#StabilizingaCharacter`],
   truesight: ['Rules Glossary · 2024', `${glossary}#Truesight`],
@@ -84,9 +85,9 @@ const coreConditions = [
   ]],
   ['grappled', 'Grappled', 'ถูกจับกุมตัว', '#f8bf82', 'Speed 0 · โจมตีคนอื่นเสียเปรียบ', [
     'Speed เป็น 0 และเพิ่มขึ้นไม่ได้',
-    'โจมตีด้วย Disadvantage เมื่อเป้าหมายเป็นคนอื่นที่ไม่ได้จับคุณอยู่',
+    'ทอย Attack Roll ด้วย Disadvantage เมื่อโจมตีเป้าหมายอื่นที่ไม่ใช่ผู้จับคุณ',
     'ผู้จับลากหรืออุ้มคุณได้ โดยเสียการเคลื่อนที่เพิ่ม 1 ฟุตต่อทุกฟุต เว้นแต่คุณเป็น Tiny หรือเล็กกว่าผู้จับอย่างน้อย 2 ขนาด',
-    'ใช้ Action เช็ก Strength (Athletics) หรือ Dexterity (Acrobatics) เทียบ DC การหลุด สำเร็จแล้วหลุด การจับจบด้วยหากผู้จับปล่อย ติด Incapacitated หรือคุณพ้นระยะจับ',
+    'ใช้ Action เช็ก Strength (Athletics) หรือ Dexterity (Acrobatics) เทียบ DC การหลุด สำเร็จแล้วหลุด การจับสิ้นสุดเมื่อผู้จับติด Incapacitated หรือทั้งคู่ห่างกันเกินระยะจับ ผู้จับปล่อยได้ทุกเมื่อโดยไม่ต้องใช้ Action',
   ]],
   ['incapacitated', 'Incapacitated', 'หมดความสามารถ', '#ff9f91', 'ใช้ Action หรือ Reaction ไม่ได้', [
     'ใช้ Action, Bonus Action หรือ Reaction ไม่ได้ และพูดไม่ได้',
