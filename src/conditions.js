@@ -6,6 +6,7 @@ const play = `${basicRules}/playing-the-game`;
 const spells = `${basicRules}/spell-descriptions`;
 const xanathar = 'https://www.dndbeyond.com/sources/dnd/xgte';
 const multiverse = 'https://www.dndbeyond.com/sources/dnd/motm';
+const aasimar = 'https://dnd2024.wikidot.com/species:aasimar';
 const spellSections = {
   baned: 'Bane', blessed: 'Bless', blink: 'Blink', blur: 'Blur', confused: 'Confusion',
   'bulls-strength': 'EnhanceAbility', 'cats-grace': 'EnhanceAbility', 'eagles-splendor': 'EnhanceAbility',
@@ -13,9 +14,18 @@ const spellSections = {
   'divine-favor': 'DivineFavor', entangled: 'Entangle', hasted: 'Haste', hex: 'Hex', 'mage-armor': 'MageArmor',
   'mirror-image': 'MirrorImage', sanctuary: 'Sanctuary', 'shield-of-faith': 'ShieldofFaith',
   'spirit-guardians': 'SpiritGuardians', 'warding-bond': 'WardingBond',
+  slowed: 'Slow', 'death-ward': 'DeathWard', heroism: 'Heroism', disguised: 'DisguiseSelf', shield: 'Shield',
 };
 
 const sourceDetails = {
+  'absorb-elements': ['Absorb Elements · Legacy', 'https://www.dndbeyond.com/spells/2368-absorb-elements'],
+  bladesong: ['Heroes of Faerûn · 2025', 'https://dnd2024.wikidot.com/wizard:bladesinger#toc0'],
+  'frenzied-rage': ['Path of the Berserker · 2024', 'https://rollcamp.com/compendium/features/frenzy'],
+  'radiant-soul': ['Aasimar · 2024', aasimar],
+  'radiant-consumption': ['Aasimar · 2024', aasimar],
+  'necrotic-shroud': ['Aasimar · 2024', aasimar],
+  suffocating: ['Rules Glossary · 2024', `${glossary}#SuffocationHazard`],
+  wildshape: ['Wild Shape · 2024', 'https://www.dndbeyond.com/posts/1755-the-2024-circle-of-the-moon-druid-and-changes-to'],
   advantage: ['Playing the Game · 2024', `${play}#AdvantageDisadvantage`],
   disadvantage: ['Playing the Game · 2024', `${play}#AdvantageDisadvantage`],
   'bleeding-out': ['Death Saving Throws · 2024', `${play}#DeathSavingThrows`],
@@ -145,13 +155,16 @@ export const conditions = [
 
 export const byId = new Map(conditions.map((condition) => [condition.id, condition]));
 export const extensionIconUrl = () => new URL('/condition-rings-logo.png?v=mono-outline', window.location.origin).href;
+const revelationIcons = new Set(['radiant-soul', 'radiant-consumption', 'necrotic-shroud']);
+const revelationVersion = 'celestial-revelation';
 const iconVersions = new Map([
   ['charmed', 'uncropped'],
   ['frightened', 'uncropped'],
   ['unconscious', 'uncropped'],
   ['dead', 'mono-skull'],
+  ...Array.from(revelationIcons, (id) => [id, revelationVersion]),
 ]);
 export const iconUrl = (id) => new URL(`/badges/v2/${id}.png?v=${iconVersions.get(id) ?? 'original150'}`, window.location.origin).href;
 const badgeId = ({ id, level }) => id === 'exhaustion' ? `${id}-${level}` : id;
 export const badgeImageUrl = (status) => iconUrl(badgeId(status));
-export const mapBadgeImageUrl = (status) => new URL(`/badges/framed/${badgeId(status)}.png?v=centered`, window.location.origin).href;
+export const mapBadgeImageUrl = (status) => new URL(`/badges/framed/${badgeId(status)}.png?v=${revelationIcons.has(status.id) ? revelationVersion : 'centered'}`, window.location.origin).href;

@@ -106,7 +106,7 @@ function renderCatalog() {
   const active = new Map(statusesOf(state.token).map((status) => [status.id, status]));
   const matches = conditions.filter(({ id, name, thai }) => {
     if (state.activeOnly && !active.has(id)) return false;
-    const label = searchText(`${name} ${thai}`);
+    const label = searchText(`${name} ${thai} ${id}`);
     return words.every((word) => label.includes(word));
   });
   const activeMatches = matches.filter(({ id }) => active.has(id));
