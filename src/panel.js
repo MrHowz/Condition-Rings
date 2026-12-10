@@ -1,5 +1,5 @@
 import OBR from '@owlbear-rodeo/sdk';
-import { byId, conditions, extensionIconUrl } from './conditions.js';
+import { byId, conditions, extensionIconUrl, mapBadgeImageUrl } from './conditions.js';
 import { PANEL, isToken, ringLayout, statusesOf, writeStatus } from './model.js';
 import { badge, conditionCard } from './view.js';
 import { followTheme } from './theme.js';
@@ -174,7 +174,7 @@ function renderMap(active) {
     button.style.setProperty('--my', `${position.y}px`);
     const image = button.querySelector('img');
     if (!image || button.dataset.level !== String(status.level)) {
-      button.innerHTML = `${badge(status.id, status)}<span class="map-tooltip" aria-hidden="true">${title}</span>`;
+      button.innerHTML = `<img class="badge" src="${mapBadgeImageUrl(status)}" alt="" draggable="false"><span class="map-tooltip" aria-hidden="true">${title}</span>`;
       button.dataset.level = String(status.level);
     }
   });

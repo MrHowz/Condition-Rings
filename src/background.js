@@ -1,5 +1,5 @@
 import OBR, { buildImage } from '@owlbear-rodeo/sdk';
-import { badgeImageUrl, byId, extensionIconUrl } from './conditions.js';
+import { byId, extensionIconUrl, mapBadgeImageUrl } from './conditions.js';
 import {
   DETAIL, MARKER_CONDITION_KEY, MARKER_KEY, PANEL, QUICK_BUTTON,
   detailPlacement, isToken, namespace, ringLayout, statusesOf, tokenCircle,
@@ -60,7 +60,7 @@ function markerKey(tokenId, conditionId) {
 function markerItem(marker) {
   const condition = byId.get(marker.status.id);
   return buildImage({
-    width: BADGE_PIXELS, height: BADGE_PIXELS, mime: 'image/png', url: badgeImageUrl(marker.status),
+    width: BADGE_PIXELS, height: BADGE_PIXELS, mime: 'image/png', url: mapBadgeImageUrl(marker.status),
   }, {
     offset: { x: BADGE_PIXELS / 2, y: BADGE_PIXELS / 2 },
     dpi: marker.sceneDpi * BADGE_PIXELS / marker.size,
@@ -85,7 +85,7 @@ function markerChanges(item, marker) {
   if (Math.hypot(item.position.x - marker.position.x, item.position.y - marker.position.y) > 0.01) {
     changes.position = marker.position;
   }
-  const url = badgeImageUrl(marker.status);
+  const url = mapBadgeImageUrl(marker.status);
   if (item.image.url !== url || item.image.width !== BADGE_PIXELS || item.image.height !== BADGE_PIXELS) {
     changes.image = { ...item.image, width: BADGE_PIXELS, height: BADGE_PIXELS, mime: 'image/png', url };
   }
