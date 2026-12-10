@@ -130,7 +130,7 @@ function catalogRow(condition, status) {
     <div class="condition-row ${status ? 'active' : ''}">
       <button type="button" class="read" data-read="${id}" aria-controls="info-${id}" aria-expanded="${expanded}">
         ${badge(id, status)}
-        <span><strong>${thai}</strong><small>${name}${status?.level ? ` · ระดับ ${status.level}` : ''}</small></span>
+        <span><strong lang="en">${name}</strong><small>${thai}${status?.level ? ` · ระดับ ${status.level}` : ''}</small></span>
         <span class="row-chevron" aria-hidden="true"></span>
       </button>
       ${state.editable ? `<button type="button" class="toggle" data-toggle="${id}" aria-label="${label}" title="${label}" ${disabled}>${status ? '−' : '+'}</button>` : ''}
