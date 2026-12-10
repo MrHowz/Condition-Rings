@@ -3,30 +3,44 @@ $ErrorActionPreference = 'Stop'
 
 $source = Join-Path $PSScriptRoot '../public/badges/v2'
 $destination = Join-Path $PSScriptRoot '../public/badges/framed'
-$conditionsPath = [Uri]::new((Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../src/conditions.js')).Path).AbsoluteUri
-$colorsJson = node --input-type=module -e 'const { conditions } = await import(process.argv[1]); console.log(JSON.stringify(Object.fromEntries(conditions.map(({ id, color }) => [id, color]))));' $conditionsPath
-if ($LASTEXITCODE -ne 0) { throw 'Could not read the condition colors.' }
-$colors = $colorsJson | ConvertFrom-Json -AsHashtable
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
 
-foreach ($file in Get-ChildItem -LiteralPath $source -Filter '*.png' -File) {
-    $id = $file.BaseName -replace '^exhaustion-[1-6]$', 'exhaustion'
-    $color = $colors[$id]
-    if (!$color) { throw "Missing border color for $($file.Name)." }
+function Get-IconBounds([Drawing.Bitmap]$icon) {
+    $left = $icon.Width
+    $top = $icon.Height
+    $right = -1
+    $bottom = -1
+    for ($y = 0; $y -lt $icon.Height; $y++) {
+        for ($x = 0; $x -lt $icon.Width; $x++) {
+            if ($icon.GetPixel($x, $y).A -lt 32) { continue }
+            $left = [Math]::Min($left, $x)
+            $top = [Math]::Min($top, $y)
+            $right = [Math]::Max($right, $x)
+            $bottom = [Math]::Max($bottom, $y)
+        }
+    }
+    if ($right -lt 0) { throw 'The icon has no visible pixels.' }
+    [Drawing.Rectangle]::FromLTRB($left, $top, $right + 1, $bottom + 1)
+}
 
-    $icon = [Drawing.Image]::FromFile($file.FullName)
+foreach ($file in Get-ChildItem -LiteralPath $source -Filter '*.png' -File) {
+    $icon = [Drawing.Bitmap]::new($file.FullName)
     $badge = [Drawing.Bitmap]::new(150, 150)
     $graphics = [Drawing.Graphics]::FromImage($badge)
     $background = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(22, 27, 37))
-    $border = [Drawing.Pen]::new([Drawing.ColorTranslator]::FromHtml($color), 5)
     try {
+        $bounds = Get-IconBounds $icon
+        $scale = 94.0 / [Math]::Max($bounds.Width, $bounds.Height)
+        $width = $bounds.Width * $scale
+        $height = $bounds.Height * $scale
+        $placement = [Drawing.RectangleF]::new((150 - $width) / 2, (150 - $height) / 2, $width, $height)
+
         $graphics.SmoothingMode = 'AntiAlias'
         $graphics.InterpolationMode = 'HighQualityBicubic'
         $graphics.FillEllipse($background, 5, 5, 140, 140)
-        $graphics.DrawEllipse($border, 5, 5, 140, 140)
-        $graphics.DrawImage($icon, [Drawing.Rectangle]::new(28, 28, 94, 94))
+        $graphics.DrawImage($icon, $placement, [Drawing.RectangleF]$bounds, [Drawing.GraphicsUnit]::Pixel)
         $badge.Save((Join-Path $destination $file.Name), [Drawing.Imaging.ImageFormat]::Png)
     } finally {
-        foreach ($resource in $border, $background, $graphics, $badge, $icon) { $resource.Dispose() }
+        foreach ($resource in $background, $graphics, $badge, $icon) { $resource.Dispose() }
     }
 }

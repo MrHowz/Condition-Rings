@@ -154,4 +154,4 @@ const iconVersions = new Map([
 export const iconUrl = (id) => new URL(`/badges/v2/${id}.png?v=${iconVersions.get(id) ?? 'original150'}`, window.location.origin).href;
 const badgeId = ({ id, level }) => id === 'exhaustion' ? `${id}-${level}` : id;
 export const badgeImageUrl = (status) => iconUrl(badgeId(status));
-export const mapBadgeImageUrl = (status) => new URL(`/badges/framed/${badgeId(status)}.png`, window.location.origin).href;
+export const mapBadgeImageUrl = (status) => new URL(`/badges/framed/${badgeId(status)}.png?v=centered`, window.location.origin).href;
