@@ -11,7 +11,7 @@ export function conditionCard(condition, status) {
   return `<article class="condition-card" style="--condition:${condition.color}">
     <div class="condition-title">
       ${badge(condition.id, status)}
-      <div><h2>${condition.thai}${level ? ` · ระดับ ${level}` : ''}</h2><p>${condition.name}</p></div>
+      <div><h2 lang="en">${condition.name}</h2><p>${condition.thai}${level ? ` · ระดับ ${level}` : ''}</p></div>
     </div>
     <ul>${condition.effects.map((effect) => `<li>${effect}</li>`).join('')}</ul>
     ${level ? `<p class="level-result">${level === 6 ? 'ระดับ 6 · เสียชีวิต' : `ระดับ ${level} · D20 Test −${level * 2} · Speed −${level * 5} ฟุต`}</p>` : ''}
