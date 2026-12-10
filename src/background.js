@@ -1,11 +1,11 @@
-import OBR, { buildImage } from '@owlbear-rodeo/sdk';
-import { byId, extensionIconUrl, mapBadgeImageUrl } from './conditions.js';
+import OBR from '@owlbear-rodeo/sdk';
+import { extensionIconUrl } from './conditions.js';
 import {
   DETAIL, MARKER_CONDITION_KEY, MARKER_KEY, PANEL, QUICK_BUTTON,
-  detailPlacement, isToken, namespace, ringLayout, statusesOf, tokenCircle,
+  detailPlacement, isToken, namespace, statusesOf,
 } from './model.js';
 
-const BADGE_PIXELS = 384;
+import { tokenMarkers, markerItem, markerChanges } from './map-markers.js';
 const QUICK_SIZE = 32;
 const icon = extensionIconUrl();
 let ready = false;
@@ -35,79 +35,15 @@ const report = (error) => console.error('Condition Rings', error);
 function desiredMarkers() {
   const desired = new Map();
   for (const token of tokens) {
-    const statuses = statusesOf(token);
-    if (!statuses.length || !token.grid.dpi) continue;
-    const circle = tokenCircle(token, sceneDpi);
-    if (!circle.size) continue;
-    const positions = ringLayout(circle, statuses.length);
-    statuses.forEach((status, index) => {
-      desired.set(markerKey(token.id, status.id), {
-        status,
-        token: token.id,
-        position: positions[index],
-        size: circle.size,
-        sceneDpi,
-        zIndex: token.zIndex,
-        visible: token.visible,
-      });
-    });
+    for (const marker of tokenMarkers(token, sceneDpi)) {
+      desired.set(markerKey(token.id, marker.status.id), marker);
+    }
   }
   return desired;
 }
 
 function markerKey(tokenId, conditionId) {
   return `${tokenId}/${conditionId}`;
-}
-
-function markerText({ id }) {
-  const { name, thai, summary } = byId.get(id);
-  return { name, description: `${thai} · ${summary}` };
-}
-
-function markerItem(marker) {
-  const { name, description } = markerText(marker.status);
-  return buildImage({
-    width: BADGE_PIXELS, height: BADGE_PIXELS, mime: 'image/png', url: mapBadgeImageUrl(marker.status),
-  }, {
-    offset: { x: BADGE_PIXELS / 2, y: BADGE_PIXELS / 2 },
-    dpi: marker.sceneDpi * BADGE_PIXELS / marker.size,
-  })
-    .name(name)
-    .description(description)
-    .position(marker.position)
-    .layer('ATTACHMENT')
-    .zIndex(marker.zIndex)
-    .attachedTo(marker.token)
-    .disableAttachmentBehavior(['ROTATION', 'SCALE', 'LOCKED', 'COPY'])
-    .visible(marker.visible)
-    .locked(true)
-    .disableAutoZIndex(true)
-    .disableHit(false)
-    .metadata({ [MARKER_KEY]: true, [MARKER_CONDITION_KEY]: marker.status.id })
-    .build();
-}
-
-function markerChanges(item, marker) {
-  const changes = {};
-  const { name, description } = markerText(marker.status);
-  if (item.name !== name) changes.name = name;
-  if (item.description !== description) changes.description = description;
-  if (Math.hypot(item.position.x - marker.position.x, item.position.y - marker.position.y) > 0.01) {
-    changes.position = marker.position;
-  }
-  const url = mapBadgeImageUrl(marker.status);
-  if (item.image.url !== url || item.image.width !== BADGE_PIXELS || item.image.height !== BADGE_PIXELS) {
-    changes.image = { ...item.image, width: BADGE_PIXELS, height: BADGE_PIXELS, mime: 'image/png', url };
-  }
-  const dpi = marker.sceneDpi * BADGE_PIXELS / marker.size;
-  const center = BADGE_PIXELS / 2;
-  if (Math.abs(item.grid.dpi - dpi) > 0.01 || item.grid.offset.x !== center || item.grid.offset.y !== center) {
-    changes.grid = { ...item.grid, dpi, offset: { x: center, y: center } };
-  }
-  if (item.zIndex !== marker.zIndex) changes.zIndex = marker.zIndex;
-  if (item.visible !== marker.visible) changes.visible = marker.visible;
-  if (!item.locked) changes.locked = true;
-  return changes;
 }
 
 function renderSoon() {
@@ -164,7 +100,8 @@ async function renderMarkers() {
         }
       }
 
-      const added = [...desired.values()].map(markerItem);
+      const added = await Promise.all([...desired.values()].map(markerItem));
+      if (version !== sceneVersion || !canWriteMarkers) continue;
       // These operations affect distinct badges. Send them together so an
       // icon can appear or disappear while the remaining icons reposition.
       const writes = [];

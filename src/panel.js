@@ -1,6 +1,7 @@
 import OBR from '@owlbear-rodeo/sdk';
 import { byId, conditions, extensionIconUrl, mapBadgeImageUrl } from './conditions.js';
-import { PANEL, canEditToken, isToken, namespace, ringLayout, statusesOf, writeStatus } from './model.js';
+import { MARKER_CONDITION_KEY, MARKER_KEY, PANEL, canEditToken, isToken, namespace, ringLayout, statusesOf, writeStatus } from './model.js';
+import { tokenMarkers, markerItem, markerChanges } from './map-markers.js';
 import { badge, conditionCard } from './view.js';
 import { followTheme } from './theme.js';
 import './style.css';
@@ -236,6 +237,53 @@ function setSaving(pending) {
   }
 }
 
+function canWriteAttachment(operation) {
+  return player?.role === 'GM' || permissions.includes(`ATTACHMENT_${operation}`);
+}
+
+async function saveWithBadge(tokenId, id, enabled, level, version) {
+  const current = () => version === refreshVersion && state.sceneReady && canEditToken(state.token, player, permissions);
+  const [token] = await OBR.scene.items.getItems([tokenId]);
+  if (!current() || !canEditToken(token, player, permissions)) return false;
+  const operation = !enabled ? 'DELETE' : statusesOf(token).some((s) => s.id === id) ? 'UPDATE' : 'CREATE';
+  const context = canWriteAttachment(operation) && Promise.all([
+    cachedDpi ?? OBR.scene.grid.getDpi(), tokenAttachments ?? OBR.scene.items.getItemAttachments([tokenId]),
+  ]).catch(() => null);
+  const next = { ...token, metadata: { ...token.metadata } };
+  writeStatus(next, id, enabled, level);
+  await OBR.scene.items.updateItems([token], ([draft]) => writeStatus(draft, id, enabled, level));
+  // The saved token is authoritative. The GM also reconciles missed or rejected badge writes.
+  if (!context) return true;
+  const snapshot = await context;
+  if (!snapshot || !current()) return true;
+  try {
+    const [dpi, attachments] = snapshot;
+    const owned = attachments.filter((item) => item.type === 'IMAGE' && item.layer === 'ATTACHMENT'
+      && item.attachedTo === tokenId && item.metadata[MARKER_KEY] === true);
+    const desired = new Map(tokenMarkers(next, dpi).map((marker) => [marker.status.id, marker]));
+    const match = owned.filter((item) => item.metadata[MARKER_CONDITION_KEY] === id);
+    const badge = enabled && !match.length && desired.has(id) && canWriteAttachment('CREATE')
+      ? await markerItem(desired.get(id)) : undefined;
+    if (!current()) return true;
+    const writes = [];
+    if (badge && canWriteAttachment('CREATE')) writes.push(OBR.scene.items.addItems([badge]));
+    if (!enabled && match.length && canWriteAttachment('DELETE')) {
+      writes.push(OBR.scene.items.deleteItems(match.map((item) => item.id)));
+    }
+    if (canWriteAttachment('UPDATE')) {
+      const changed = owned.filter((item) => desired.has(item.metadata[MARKER_CONDITION_KEY]) &&
+        Object.keys(markerChanges(item, desired.get(item.metadata[MARKER_CONDITION_KEY]))).length);
+      if (changed.length) writes.push(OBR.scene.items.updateItems(changed, (drafts) => {
+        for (const draft of drafts) Object.assign(draft, markerChanges(draft, desired.get(draft.metadata[MARKER_CONDITION_KEY])));
+      }));
+    }
+    await Promise.all(writes);
+  } catch (error) {
+    console.warn('Condition Rings: background will reconcile saved status', error);
+  }
+  return true;
+}
+
 async function changeCondition(id, enabled, level) {
   if (!state.token || !state.editable || state.pending) return;
   const tokenId = state.token.id;
@@ -246,17 +294,9 @@ async function changeCondition(id, enabled, level) {
     setSaving(true);
     announce('กำลังบันทึกสถานะ…');
     try {
-      let canSave = false;
       const version = refreshVersion;
-      const save = () => OBR.scene.items.updateItems([tokenId], (items) => {
-        for (const item of items) {
-          if (version !== refreshVersion || !state.sceneReady || !canEditToken(item, player, permissions)) continue;
-          canSave = true;
-          writeStatus(item, id, enabled, level);
-        }
-      });
-      if (navigator.locks) await navigator.locks.request(`${namespace}/edit/${tokenId}`, save);
-      else await save();
+      const save = () => saveWithBadge(tokenId, id, enabled, level, version);
+      const canSave = navigator.locks ? await navigator.locks.request(`${namespace}/edit/${tokenId}`, save) : await save();
       announce(canSave ? '' : 'โทเคนไม่อยู่ในฉากแล้ว หรือคุณไม่มีสิทธิ์แก้ไข');
     } catch (error) {
       console.error('Condition Rings', error);
@@ -302,6 +342,8 @@ function setFilter(activeOnly) {
 }
 
 let latestToken;
+let cachedDpi;
+let tokenAttachments;
 let itemsRevision = 0;
 let refreshVersion = 0;
 let lastRenderedSceneReady = false;
@@ -327,7 +369,15 @@ async function refreshScene(active) {
   const version = ++refreshVersion;
   const revision = itemsRevision;
   state.sceneReady = active;
+  cachedDpi = undefined;
+  tokenAttachments = undefined;
   if (active && fixedToken) {
+    void OBR.scene.grid.getDpi().then((dpi) => {
+      if (version === refreshVersion && cachedDpi === undefined) cachedDpi = dpi;
+    }).catch(() => {});
+    void OBR.scene.items.getItemAttachments([fixedToken]).then((items) => {
+      if (version === refreshVersion && tokenAttachments === undefined) tokenAttachments = items;
+    }).catch(() => {});
     const [token] = await OBR.scene.items.getItems([fixedToken]);
     if (version !== refreshVersion) return;
     if (revision === itemsRevision) latestToken = token;
@@ -349,8 +399,10 @@ async function connect() {
   OBR.scene.items.onChange((items) => {
     itemsRevision++;
     latestToken = items.find(({ id }) => id === fixedToken);
+    tokenAttachments = items.filter((item) => item.attachedTo === fixedToken);
     applyToken();
   });
+  OBR.scene.grid.onChange((grid) => { cachedDpi = grid.dpi; });
   OBR.scene.onReadyChange((active) => void refreshScene(active).catch(connectionError));
   const version = refreshVersion;
   const [role, initialPermissions] = await Promise.all([
