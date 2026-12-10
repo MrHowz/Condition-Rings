@@ -57,16 +57,21 @@ function markerKey(tokenId, conditionId) {
   return `${tokenId}/${conditionId}`;
 }
 
+function markerText({ id }) {
+  const { name, thai, summary } = byId.get(id);
+  return { name, description: `${thai} · ${summary}` };
+}
+
 function markerItem(marker) {
-  const condition = byId.get(marker.status.id);
+  const { name, description } = markerText(marker.status);
   return buildImage({
     width: BADGE_PIXELS, height: BADGE_PIXELS, mime: 'image/png', url: mapBadgeImageUrl(marker.status),
   }, {
     offset: { x: BADGE_PIXELS / 2, y: BADGE_PIXELS / 2 },
     dpi: marker.sceneDpi * BADGE_PIXELS / marker.size,
   })
-    .name(condition.name)
-    .description(`${condition.thai} · ${condition.summary}`)
+    .name(name)
+    .description(description)
     .position(marker.position)
     .layer('ATTACHMENT')
     .zIndex(marker.zIndex)
@@ -76,12 +81,15 @@ function markerItem(marker) {
     .locked(true)
     .disableAutoZIndex(true)
     .disableHit(false)
-    .metadata({ [MARKER_KEY]: true, [MARKER_CONDITION_KEY]: condition.id })
+    .metadata({ [MARKER_KEY]: true, [MARKER_CONDITION_KEY]: marker.status.id })
     .build();
 }
 
 function markerChanges(item, marker) {
   const changes = {};
+  const { name, description } = markerText(marker.status);
+  if (item.name !== name) changes.name = name;
+  if (item.description !== description) changes.description = description;
   if (Math.hypot(item.position.x - marker.position.x, item.position.y - marker.position.y) > 0.01) {
     changes.position = marker.position;
   }

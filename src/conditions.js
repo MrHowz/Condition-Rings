@@ -21,7 +21,7 @@ const sourceDetails = {
   'absorb-elements': ['Absorb Elements · Legacy', 'https://www.dndbeyond.com/spells/2368-absorb-elements'],
   bladesong: ['Heroes of Faerûn · 2025', 'https://dnd2024.wikidot.com/wizard:bladesinger#toc0'],
   'frenzied-rage': ['Path of the Berserker · 2024', 'https://rollcamp.com/compendium/features/frenzy'],
-  'radiant-soul': ['Aasimar · 2024', aasimar],
+  'radiant-soul': ['Player’s Handbook 2024 · Aasimar · หน้า 186', 'https://roll20.net/compendium/dnd5e/Races:Aasimar?expansion=32231&iframe=true'],
   'radiant-consumption': ['Aasimar · 2024', aasimar],
   'necrotic-shroud': ['Aasimar · 2024', aasimar],
   suffocating: ['Rules Glossary · 2024', `${glossary}#SuffocationHazard`],
