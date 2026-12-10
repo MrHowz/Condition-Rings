@@ -17,7 +17,7 @@ npm run dev
 
 1. เปิดเซิร์ฟเวอร์ค้างไว้ เพิ่ม Custom Extension ในโปรไฟล์ด้วย URL `http://localhost:5173/manifest.json` แล้วเปิดใช้ในห้องทดสอบ
 2. เปิดฉากและเลือก Token เดี่ยวบนเลเยอร์ Character หรือ Mount จากนั้นกด **Condition Rings · สถานะ** ในเมนูบน Token หรือกดไอคอน Extension ด้านบน
-3. GM ใช้ `+` เพื่อเพิ่มสถานะและ `−` เพื่อเอาออก เปิดการ์ด Exhaustion เพื่อปรับระดับ 1–6 ผู้เล่นที่เปิดใช้ Extension ในห้องจะเห็นไอคอนและอ่านรายละเอียดได้
+3. ทั้ง GM และผู้เล่นใช้ `+` เพื่อเพิ่มสถานะและ `−` เพื่อเอาออก เปิดการ์ด Exhaustion เพื่อปรับระดับ 1–6 ผู้เล่นแก้ได้บนโทเคนที่มองเห็นและได้รับสิทธิ์ Update ของเลเยอร์ Character หรือ Mount ใน Player Permissions หากเปิด Owner Only ผู้เล่นจะแก้สถานะ Character ได้เฉพาะโทเคนของตนเอง ผู้เล่นยังอ่านรายละเอียดสถานะบนโทเคนที่มองเห็นได้ [คู่มือสิทธิ์ของ Owlbear Rodeo](https://docs.owlbear.rodeo/docs/permissions/)
 4. เลือกไอคอนสถานะเพื่อเปิดการ์ดกฎข้างไอคอน ใช้เมนู **Condition Rings · สถานะ** ของ Token เพื่อดูหรือแก้รายการทั้งหมด
 
 ## Deploy ด้วย GitHub และ Cloudflare Pages

@@ -1,6 +1,6 @@
 import OBR from '@owlbear-rodeo/sdk';
 import { byId, conditions, extensionIconUrl, mapBadgeImageUrl } from './conditions.js';
-import { PANEL, isToken, ringLayout, statusesOf, writeStatus } from './model.js';
+import { PANEL, canEditToken, isToken, ringLayout, statusesOf, writeStatus } from './model.js';
 import { badge, conditionCard } from './view.js';
 import { followTheme } from './theme.js';
 import './style.css';
@@ -55,6 +55,7 @@ function setup() {
           <button type="button" data-filter="active" aria-pressed="false">ติดอยู่</button>
         </div>
       </div>
+      <p id="read-only" class="message" hidden>อ่านได้อย่างเดียว · การแก้สถานะขึ้นอยู่กับสิทธิ์ของโทเคนในห้อง</p>
       <div class="panel-content" id="panel-content" role="region" aria-label="รายการสถานะ" tabindex="0">
         <div id="conditions" class="conditions"></div>
       </div>
@@ -83,6 +84,7 @@ function render() {
   count.hidden = !state.token;
   count.textContent = `${active.length} สถานะ`;
   document.querySelector('#panel-controls').hidden = !state.token;
+  document.querySelector('#read-only').hidden = !state.token || state.editable;
 
   renderCatalog();
   if (demo) renderMap(active);
@@ -221,13 +223,15 @@ async function changeCondition(id, enabled, level) {
     render();
     announce('');
     try {
+      let canSave = false;
       await OBR.scene.items.updateItems([tokenId], (items) => {
         for (const item of items) {
-          if (isToken(item)) writeStatus(item, id, enabled, level);
+          if (!state.sceneReady || !canEditToken(item, player, permissions)) continue;
+          canSave = true;
+          writeStatus(item, id, enabled, level);
         }
       });
-      const [updated] = await OBR.scene.items.getItems([tokenId]);
-      if (state.token?.id === tokenId) state.token = isToken(updated) ? updated : undefined;
+      if (!canSave) announce('โทเคนไม่อยู่ในฉากแล้ว หรือคุณไม่มีสิทธิ์แก้ไข');
     } catch (error) {
       console.error('Condition Rings', error);
       announce('บันทึกสถานะไม่ได้ ลองใหม่อีกครั้ง');
@@ -272,39 +276,57 @@ function setFilter(activeOnly) {
 }
 
 let latestItems = [];
+let itemsRevision = 0;
 let refreshVersion = 0;
+let player;
+let permissions = [];
 
 function applyToken() {
-  const token = state.sceneReady ? latestItems.find((item) => item.id === fixedToken && isToken(item) && (item.visible || state.editable)) : undefined;
+  const token = state.sceneReady ? latestItems.find((item) => item.id === fixedToken && isToken(item)
+    && (item.visible || player?.role === 'GM')) : undefined;
   if (token?.id !== state.token?.id) state.condition = undefined;
   state.token = token;
+  state.editable = canEditToken(token, player, permissions);
   render();
 }
 
 async function refreshScene(active) {
   const version = ++refreshVersion;
+  const revision = itemsRevision;
   state.sceneReady = active;
   if (active) {
     const items = await OBR.scene.items.getItems();
     if (version !== refreshVersion) return;
-    latestItems = items;
+    if (revision === itemsRevision) latestItems = items;
   } else latestItems = [];
   applyToken();
 }
 
 async function connect() {
-  const [role, ready] = await Promise.all([OBR.player.getRole(), OBR.scene.isReady()]);
-  state.editable = role === 'GM';
-  OBR.player.onChange((player) => {
-    state.editable = player.role === 'GM';
+  let receivedPermissions = false;
+  OBR.player.onChange((currentPlayer) => {
+    player = currentPlayer;
+    applyToken();
+  });
+  OBR.room.onPermissionsChange((currentPermissions) => {
+    receivedPermissions = true;
+    permissions = currentPermissions;
     applyToken();
   });
   OBR.scene.items.onChange((items) => {
+    itemsRevision++;
     latestItems = items;
     applyToken();
   });
   OBR.scene.onReadyChange((active) => void refreshScene(active).catch(connectionError));
-  await refreshScene(ready);
+  const version = refreshVersion;
+  const [id, role, initialPermissions, ready] = await Promise.all([
+    OBR.player.getId(), OBR.player.getRole(), OBR.room.getPermissions(), OBR.scene.isReady(),
+  ]);
+  player ??= { id, role };
+  if (!receivedPermissions) permissions = initialPermissions;
+  if (version === refreshVersion) await refreshScene(ready);
+  else applyToken();
 }
 
 function connectionError(error) {

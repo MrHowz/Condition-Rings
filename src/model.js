@@ -12,6 +12,14 @@ export function isToken(item) {
   return item?.type === 'IMAGE' && ['CHARACTER', 'MOUNT'].includes(item.layer);
 }
 
+export function canEditToken(token, player, permissions) {
+  if (!isToken(token)) return false;
+  if (player?.role === 'GM') return true;
+  if (player?.role !== 'PLAYER' || !token.visible || !permissions.includes(`${token.layer}_UPDATE`)) return false;
+  return token.layer !== 'CHARACTER' || !permissions.includes('CHARACTER_OWNER_ONLY')
+    || token.createdUserId === player.id;
+}
+
 export function statusesOf(item) {
   const data = item?.metadata?.[STATUS_KEY];
   if (!Array.isArray(data)) return [];
