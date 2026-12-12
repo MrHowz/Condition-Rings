@@ -1,4 +1,5 @@
 import { extraStatuses } from './extra-statuses.js';
+import { extensionIconUrl } from './constants.js';
 
 const basicRules = 'https://www.dndbeyond.com/sources/dnd/br-2024';
 const glossary = `${basicRules}/rules-glossary`;
@@ -7,7 +8,7 @@ const spells = `${basicRules}/spell-descriptions`;
 const classes = `${basicRules}/character-classes`;
 const xanathar = 'https://www.dndbeyond.com/sources/dnd/xgte';
 const multiverse = 'https://www.dndbeyond.com/sources/dnd/motm';
-const aasimar = ['Player’s Handbook 2024 · Aasimar · หน้า 186', 'https://roll20.net/compendium/dnd5e/Races:Aasimar?expansion=32231&iframe=true'];
+const aasimar = ['Player’s Handbook 2024 · Aasimar · หน้า 186', 'https://roll20.net/compendium/dnd5e/Races%3AAasimar?expansion=32231'];
 const spellSections = {
   baned: 'Bane', blessed: 'Bless', blink: 'Blink', blur: 'Blur', confused: 'Confusion',
   'bulls-strength': 'EnhanceAbility', 'cats-grace': 'EnhanceAbility', 'eagles-splendor': 'EnhanceAbility',
@@ -50,7 +51,7 @@ const sourceDetails = {
   'hexblades-curse': ['Xanathar’s Guide to Everything · 2017', `${xanathar}/subclasses#TheHexblade`],
   'insightful-fighting': ['Xanathar’s Guide to Everything · 2017', `${xanathar}/subclasses#Inquisitive`],
   'slayers-prey': ['Xanathar’s Guide to Everything · 2017', `${xanathar}/subclasses#MonsterSlayer`],
-  'symbiotic-entity': ['Tasha’s Cauldron of Everything · 2020', 'https://www.dndbeyond.com/sources/dnd/tcoe'],
+  'symbiotic-entity': ['Tasha’s Cauldron of Everything · 2020', 'https://www.dndbeyond.com/sources/dnd/tcoe/druid#CircleofSpores'],
   'shell-defense': ['Monsters of the Multiverse · 2022', `${multiverse}/fantastical-races-continued#Tortle`],
   shifted: ['Monsters of the Multiverse · 2022', `${multiverse}/fantastical-races-continued#Shifter`],
 };
@@ -136,7 +137,8 @@ const coreConditions = [
     'สมาธิสิ้นสุดเมื่อเริ่มคงสมาธิให้ผลอื่น ติด Incapacitated เสียชีวิต หรือยุติสมาธิเอง เอฟเฟกต์ที่ต้องคงสมาธิจะสิ้นสุดตาม',
   ]],
 ].map(([id, name, thai, color, summary, effects]) => ({
-  id, name, thai, color, summary, effects, source: { label: 'Rules Glossary · 2024', url: `${glossary}#${name}${id === 'concentration' ? '' : 'Condition'}` },
+  id, name, thai, color, summary, effects, kind: 'condition', legacy: false,
+  source: { label: 'Rules Glossary · 2024', url: `${glossary}#${name}${id === 'concentration' ? '' : 'Condition'}` },
 }));
 
 const categoryColors = {
@@ -147,15 +149,26 @@ const categoryColors = {
   marker: '#a1dfc9',
 };
 
+export const categories = [
+  { id: 'all', label: 'ทั้งหมด' },
+  { id: 'active', label: 'ติดอยู่' },
+  { id: 'condition', label: 'Condition' },
+  { id: 'spell', label: 'เวท' },
+  { id: 'feature', label: 'ความสามารถ' },
+  { id: 'roll', label: 'ทอยเต๋า' },
+  { id: 'marker', label: 'เครื่องหมาย' },
+];
+
 export const conditions = [
   ...coreConditions,
   ...extraStatuses.map(([id, name, thai, kind, summary, ...effects]) => ({
-    id, name, thai, summary, color: categoryColors[kind], effects, source: statusSource(id),
+    id, name, thai, summary, kind: kind === 'legacy' ? 'spell' : kind, legacy: kind === 'legacy',
+    color: categoryColors[kind], effects, source: statusSource(id),
   })),
 ];
 
 export const byId = new Map(conditions.map((condition) => [condition.id, condition]));
-export const extensionIconUrl = () => new URL('/condition-rings-logo.png?v=mono-outline', window.location.origin).href;
+export { extensionIconUrl };
 const statusArtworkVersions = new Map([
   ...['frenzied-rage', 'disguised', 'suffocating'].map((id) => [id, 'status-artwork-4']),
   ['wildshape', 'status-artwork-28'],

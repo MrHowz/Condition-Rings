@@ -1,6 +1,5 @@
 import OBR from '@owlbear-rodeo/sdk';
-import { extensionIconUrl } from './conditions.js';
-import { QUICK_BUTTON } from './model.js';
+import { QUICK_BUTTON, extensionIconUrl } from './constants.js';
 import { followTheme } from './theme.js';
 import './style.css';
 

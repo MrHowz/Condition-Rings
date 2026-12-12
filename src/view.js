@@ -1,20 +1,28 @@
 import { badgeImageUrl, iconUrl } from './conditions.js';
+import { escapeAttr, escapeHtml } from './html.js';
 
 export function badge(id, status, { lazy = false } = {}) {
   const url = status ? badgeImageUrl(status) : iconUrl(id);
-  return `<img class="badge" ${lazy ? 'data-src' : 'src'}="${url}" alt="" width="150" height="150" draggable="false" decoding="async">`;
+  return `<img class="badge" ${lazy ? 'data-src' : 'src'}="${escapeAttr(url)}" alt="" width="150" height="150" draggable="false" decoding="async">`;
 }
 
-export function conditionCard(condition, status) {
+export function conditionCard(condition, status, { headingTag = 'h2' } = {}) {
   const level = status?.level;
+  const tag = headingTag === 'h1' ? 'h1' : 'h2';
   const { label, url } = condition.source;
-  return `<article class="condition-card" style="--condition:${condition.color}">
+  const color = escapeAttr(condition.color);
+  const name = escapeHtml(condition.name);
+  const thai = escapeHtml(condition.thai);
+  const safeLabel = escapeHtml(label);
+  return `<article class="condition-card" style="--condition:${color}">
     <div class="condition-title">
       ${badge(condition.id, status)}
-      <div><h2 lang="en">${condition.name}</h2><p>${condition.thai}${level ? ` · ระดับ ${level}` : ''}</p></div>
+      <div><${tag} lang="en">${name}</${tag}><p>${thai}${level ? ` · ระดับ ${level}` : ''}</p></div>
     </div>
-    <ul>${condition.effects.map((effect) => `<li>${effect}</li>`).join('')}</ul>
+    <ul>${condition.effects.map((effect) => `<li>${escapeHtml(effect)}</li>`).join('')}</ul>
     ${level ? `<p class="level-result">${level === 6 ? 'ระดับ 6 · เสียชีวิต' : `ระดับ ${level} · D20 Test −${level * 2} · Speed −${level * 5} ฟุต`}</p>` : ''}
-    ${url ? `<a class="rule-link" target="_blank" rel="noopener noreferrer" href="${url}">${label} ↗</a>` : `<small>${label}</small>`}
+    ${url
+      ? `<a class="rule-link" target="_blank" rel="noopener noreferrer" href="${escapeAttr(url)}">${safeLabel} <span aria-hidden="true">↗</span><span class="sr-only"> (เปิดแท็บใหม่)</span></a>`
+      : `<small class="rule-source">${safeLabel}</small>`}
   </article>`;
 }

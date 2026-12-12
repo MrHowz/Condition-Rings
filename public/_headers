@@ -1,21 +1,46 @@
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+
 /manifest.json
   Access-Control-Allow-Origin: *
   Cache-Control: no-cache
 
-/background.html
+/
   Cache-Control: no-cache
 
 /index.html
   Cache-Control: no-cache
 
+/background
+  Cache-Control: no-cache
+
+/background.html
+  Cache-Control: no-cache
+
+/detail
+  Cache-Control: no-cache
+
 /detail.html
+  Cache-Control: no-cache
+
+/quick-button
   Cache-Control: no-cache
 
 /quick-button.html
   Cache-Control: no-cache
 
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
 /condition-rings-logo.png
   Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=86400
 
 /badges/*
   Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=86400
+
+/effects/*
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=86400

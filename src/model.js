@@ -1,19 +1,20 @@
 import { byId } from './conditions.js';
+import {
+  DETAIL, EFFECT_KEY, MARKER_CONDITION_KEY, MARKER_KEY, ORBIT_KEY, PANEL,
+  PREFS_CHANNEL, PREFS_STORAGE_KEY, QUICK_BUTTON, STATUS_KEY, effectId, namespace,
+} from './constants.js';
 
-export const namespace = 'app.condition-rings';
-export const STATUS_KEY = `${namespace}/statuses`;
-export const MARKER_KEY = `${namespace}/marker`;
-export const MARKER_CONDITION_KEY = `${namespace}/marker-condition`;
-export const PANEL = `${namespace}/panel`;
-export const DETAIL = `${namespace}/detail`;
-export const QUICK_BUTTON = `${namespace}/quick-button`;
+export {
+  DETAIL, EFFECT_KEY, MARKER_CONDITION_KEY, MARKER_KEY, ORBIT_KEY, PANEL,
+  PREFS_CHANNEL, PREFS_STORAGE_KEY, QUICK_BUTTON, STATUS_KEY, effectId, namespace,
+};
 
 export function isToken(item) {
   return item?.type === 'IMAGE' && ['CHARACTER', 'MOUNT'].includes(item.layer);
 }
 
 export function canEditToken(token, player, permissions) {
-  if (!isToken(token)) return false;
+  if (!isToken(token) || !Array.isArray(permissions)) return false;
   if (player?.role === 'GM') return true;
   if (player?.role !== 'PLAYER' || !token.visible || !permissions.includes(`${token.layer}_UPDATE`)) return false;
   return token.layer !== 'CHARACTER' || !permissions.includes('CHARACTER_OWNER_ONLY')
@@ -33,14 +34,14 @@ export function statusesOf(item) {
 }
 
 export function writeStatus(item, id, enabled, level = 1) {
-  if (!byId.has(id)) return;
-  const stored = item.metadata[STATUS_KEY];
-  const statuses = Array.isArray(stored) ? [...stored] : [];
-  const index = statuses.findIndex((entry) => entry?.id === id);
-  const remaining = statuses.filter((entry) => entry?.id !== id);
+  if (!item?.metadata || !byId.has(id)) return;
+  const statuses = statusesOf(item);
+  const index = statuses.findIndex((entry) => entry.id === id);
+  const remaining = statuses.filter((entry) => entry.id !== id);
   if (enabled) {
-    const status = { ...statuses[index], id };
-    if (id === 'exhaustion') status.level = Number.isInteger(level) ? Math.max(1, Math.min(6, level)) : 1;
+    const status = id === 'exhaustion'
+      ? { id, level: Number.isInteger(level) ? Math.max(1, Math.min(6, level)) : 1 }
+      : { id };
     remaining.splice(index < 0 ? remaining.length : index, 0, status);
   }
 
@@ -48,21 +49,59 @@ export function writeStatus(item, id, enabled, level = 1) {
   else delete item.metadata[STATUS_KEY];
 }
 
+export function restoreStatuses(item, statuses) {
+  if (!item?.metadata) return;
+  const clean = [];
+  const seen = new Set();
+  for (const entry of Array.isArray(statuses) ? statuses : []) {
+    if (!byId.has(entry?.id) || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    const level = Number.isInteger(entry.level) ? Math.max(1, Math.min(6, entry.level)) : 1;
+    clean.push(entry.id === 'exhaustion' ? { id: entry.id, level } : { id: entry.id });
+  }
+  if (clean.length) item.metadata[STATUS_KEY] = clean;
+  else delete item.metadata[STATUS_KEY];
+}
+
+export function clearStatuses(item) {
+  if (item?.metadata) delete item.metadata[STATUS_KEY];
+}
+
 export function tokenCircle(item, sceneDpi) {
-  const ratio = sceneDpi / item.grid.dpi;
-  const drawnWidth = item.image.width * ratio * Math.abs(item.scale.x);
-  const drawnHeight = item.image.height * ratio * Math.abs(item.scale.y);
-  const centerX = (item.image.width / 2 - item.grid.offset.x) * ratio * item.scale.x;
-  const centerY = (item.image.height / 2 - item.grid.offset.y) * ratio * item.scale.y;
-  const radians = item.rotation * Math.PI / 180;
+  const dpi = item?.grid?.dpi;
+  const sx = item?.scale?.x;
+  const sy = item?.scale?.y;
+  const imgW = item?.image?.width;
+  const imgH = item?.image?.height;
+  const offX = item?.grid?.offset?.x ?? 0;
+  const offY = item?.grid?.offset?.y ?? 0;
+  const posX = item?.position?.x ?? 0;
+  const posY = item?.position?.y ?? 0;
+  const rot = Number.isFinite(item?.rotation) ? item.rotation : 0;
+
+  if (!Number.isFinite(sceneDpi) || sceneDpi <= 0 || !Number.isFinite(dpi) || dpi <= 0
+    || !Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(imgW) || !Number.isFinite(imgH)) {
+    return { x: posX, y: posY, radius: 0, width: 0, height: 0, rotation: 0, size: 0 };
+  }
+
+  const ratio = sceneDpi / dpi;
+  const drawnWidth = imgW * ratio * Math.abs(sx);
+  const drawnHeight = imgH * ratio * Math.abs(sy);
+  if (!Number.isFinite(drawnWidth) || !Number.isFinite(drawnHeight) || drawnWidth <= 0 || drawnHeight <= 0) {
+    return { x: posX, y: posY, radius: 0, width: 0, height: 0, rotation: 0, size: 0 };
+  }
+
+  const centerX = (imgW / 2 - offX) * ratio * sx;
+  const centerY = (imgH / 2 - offY) * ratio * sy;
+  const radians = rot * Math.PI / 180;
   return {
-    x: item.position.x + centerX * Math.cos(radians) - centerY * Math.sin(radians),
-    y: item.position.y + centerX * Math.sin(radians) + centerY * Math.cos(radians),
+    x: posX + centerX * Math.cos(radians) - centerY * Math.sin(radians),
+    y: posY + centerX * Math.sin(radians) + centerY * Math.cos(radians),
     radius: Math.max(drawnWidth, drawnHeight) / 2,
     width: drawnWidth,
     height: drawnHeight,
     rotation: radians,
-    size: drawnWidth * 0.19,
+    size: Math.min(drawnWidth, drawnHeight) * 0.19,
   };
 }
 
@@ -98,10 +137,11 @@ export function detailPlacement(point, radius, width, height) {
     const top = Math.max(margin, point.y - 16);
     const bottom = Math.min(height - margin, point.y + 16);
     const openDown = height - margin - top >= cardHeight || height - margin - top >= bottom - margin;
+    const preferredLeft = right >= cardWidth ? point.x + separation : point.x - separation - cardWidth;
     return {
       width: cardWidth, height: cardHeight,
       anchorPosition: {
-        left: right >= cardWidth ? point.x + separation : point.x - separation - cardWidth,
+        left: clamp(preferredLeft, width, cardWidth),
         top: openDown ? clamp(top, height, cardHeight) : clamp(bottom - cardHeight, height, cardHeight) + cardHeight,
       },
       transformOrigin: { horizontal: 'LEFT', vertical: openDown ? 'TOP' : 'BOTTOM' },

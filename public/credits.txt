@@ -1,11 +1,13 @@
 Condition Rings
 
-The Thai rules summaries adapt material from the System Reference Document 5.2.1 (SRD 5.2.1).
+The Thai rules summaries for core conditions and SRD entries adapt material from the System Reference Document 5.2.1 (SRD 5.2.1).
 
 This work includes material from the System Reference Document 5.2.1 (“SRD 5.2.1”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2.1 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode.
 
+Non-SRD reference entries (such as class/species features and spells from Player's Handbook 2024, Xanathar's Guide to Everything, Tasha's Cauldron of Everything, Mordenkainen Presents: Monsters of the Multiverse, and Heroes of Faerûn 2025) are brief, original Thai quick-reference table notes linking to official or community reference pages and do not reproduce verbatim sourcebook text.
+
 Reference implementation studied: Condition Markers by Keegan Bergman, maintained by Seamus Finlayson. https://github.com/SeamusFinlayson/conditionmarkers
-Condition Rings implements its own controls, ring layout and Thai rules summaries.
+Condition Rings implements its own controls, ring layout, local effect engine, and Thai rules summaries.
 
 Status symbols: JinxShadow, as collected in orangetruth/dnd5e-status-icons.
 https://github.com/orangetruth/dnd5e-status-icons/tree/4298519f3f8678cc3d3eaa80399910ee9c54de79
@@ -16,3 +18,9 @@ The 13 added icons from Slowed through Absorb Elements were created for Conditio
 Condition Rings artwork for Death Ward, Heroism, Disguised, Wild Shape, Bladesong, Shield, Absorb Elements, and Hexblade's Curse uses motifs inspired by Baldur's Gate 3, researched via https://bg3.wiki/.
 The three Celestial Revelation icons use motifs inspired by the Celestial Might mod by Tepkunset and MaxStrengthWizard.
 https://www.nexusmods.com/baldursgate3/mods/20083
+
+Status visual effects (public/effects/):
+- hexblade-strike.webm, hexblade-orbit.webm, hexblade-orbit-static.png: Custom animated & static green-flame blade VFX created for Condition Rings.
+- restrained-cinch-intro.webm, restrained-cinch-active.png: Custom forged-steel chain VFX created for Condition Rings.
+- heavenly-wings-intro.webm, heavenly-wings-active.webm, heavenly-wings-static.png: Custom golden angel wings VFX created for Condition Rings.
+- poisoned-active.png, frightened-active.png: Static status overlay artwork supplied directly for Condition Rings.
