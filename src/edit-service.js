@@ -1,6 +1,6 @@
 import OBR from '@owlbear-rodeo/sdk';
 import { EDIT, RESULT, applyEdit, createQueue } from './edits.js';
-import { createOrder } from './edit-order.js';
+import { createOrder, EditQueueTimeout } from './edit-order.js';
 import { canEditToken, MARKER_KEY, MARKER_CONDITION_KEY } from './model.js';
 import { markerChanges, markerItem, tokenMarkers } from './map-markers.js';
 
@@ -134,7 +134,22 @@ export function registerEdits(context, previewEffects) {
     () => context().self,
     leader,
   );
-  OBR.broadcast.onMessage(channel, order.receive);
+  OBR.broadcast.onMessage(channel, event => {
+    const { data, connectionId } = event;
+    // A peer may have joined before our online listener was ready.
+    if (data?.type === 'request' && data.to === context().self && connectionId && !peers.has(connectionId)
+      && context().party.some(p => p.connectionId === connectionId)) {
+      peers.add(connectionId);
+    }
+    order.receive(event);
+  });
+
+  function reportTimeout(results, version) {
+    if (context().version !== version || !results.some(result => result.timeout)) return;
+    void OBR.notification.show(
+      'Condition Rings รอคิวบันทึกเกินเวลา บางสถานะยังไม่ได้บันทึก กรุณาลองอีกครั้ง', 'ERROR'
+    ).catch(console.warn);
+  }
 
   async function resolveAuth(forceFresh = false) {
     const snapshot = context();
@@ -189,7 +204,7 @@ export function registerEdits(context, previewEffects) {
       });
     } catch (error) {
       console.error('Condition Rings', error);
-      return { ok: false, key: op.key };
+      return { ok: false, key: op.key, timeout: error instanceof EditQueueTimeout };
     }
   }
 
@@ -364,6 +379,7 @@ export function registerEdits(context, previewEffects) {
       const task = runSingleOp(op, version, deadline);
       previewEffects([op], task.then(result => new Map([[op.key, result]])));
       void task.then((result) => {
+        reportTimeout([result], version);
         if (previews.get(badgeKey)?.op === op && (!result.ok || !result.committed)) stopPreview(badgeKey);
       });
       recent.set(op.key, task);
@@ -381,6 +397,7 @@ export function registerEdits(context, previewEffects) {
     if (!recentBatches.has(data.batchKey)) {
       const deadline = Date.now() + 13500;
       const task = runBatchOps(ops, version, deadline);
+      void task.then(results => reportTimeout(results, version)).catch(console.warn);
       previewEffects(ops, task.then(results => new Map(results.map(result => [result.key, result]))));
       recentBatches.set(data.batchKey, task);
       if (recentBatches.size > 64) recentBatches.delete(recentBatches.keys().next().value);

@@ -115,6 +115,42 @@ test('GM and two clients serialize 90 edits under delayed messages, without forw
   assert.equal(statusesOf(token)[1].level, 6);
 });
 
+test('lost request and grant recover once, even if a retry arrives after completion', async () => {
+  let requests = 0, grants = 0, writes = 0, delayed;
+  const gm = createOrder(async data => {
+    if (++grants > 1) player.receive({ data, connectionId: 'gm' });
+  }, () => 'gm', () => 'gm');
+  const player = createOrder(async data => {
+    if (data.type === 'request') {
+      delayed = data;
+      if (++requests === 1) return;
+    }
+    gm.receive({ data, connectionId: 'player' });
+  }, () => 'player', () => 'gm', [5, 15]);
+  await player.run('mirabelle', 'add', () => {
+    writes++;
+    return { committed: true };
+  });
+  gm.receive({ data: delayed, connectionId: 'player' });
+  assert.deepEqual([requests, grants, writes], [3, 2, 1]);
+  await gm.run('mirabelle', 'next', previous => assert.equal(previous, 'add'));
+});
+
+test('retries cannot take the lane away from a writer still saving', async () => {
+  const log = [];
+  const gm = createOrder(async data => player.receive({ data, connectionId: 'gm' }), () => 'gm', () => 'gm');
+  const player = createOrder(async data => gm.receive({ data, connectionId: 'player' }),
+    () => 'player', () => 'gm', [2, 5]);
+  const first = gm.run('token', 'first', async () => {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    log.push('first');
+    return { committed: true };
+  });
+  const second = player.run('token', 'second', previous => log.push(previous + '-then-second'));
+  await Promise.all([first, second]);
+  assert.deepEqual(log, ['first', 'first-then-second']);
+});
+
 test('without GM the originating client can still run through its own queue', async () => {
   const order = createOrder(() => assert.fail(), () => 'a', () => undefined);
   assert.equal(await order.run('lane', 'one', () => 7), 7);

@@ -1,3 +1,4 @@
+import project from '../package.json' with { type: 'json' };
 import { defaults, directions, ranges, sameLayout, saveRoomIcons, watchRoomIcons } from './room-icons.js';
 import { ringLayout } from './model.js';
 import { statusEffects, supportsAnimation } from './status-effects.js';
@@ -10,7 +11,11 @@ const samples = ['poisoned', 'restrained', 'hex', 'blinded', 'frightened', 'pron
 
 export function settingsPage() {
   return `<section id="settings-page" aria-label="ตั้งค่า" hidden>
-    <header><button type="button" id="settings-back" aria-label="กลับไปยังรายการสถานะ">‹ กลับ</button><h2>ตั้งค่า</h2></header>
+    <header>
+      <button type="button" id="settings-back" aria-label="กลับไปยังรายการสถานะ">‹ กลับ</button>
+      <h2>ตั้งค่า</h2>
+      <small class="app-version">เวอร์ชัน ${escapeHtml(project.version)}</small>
+    </header>
     <div class="settings-body">
       <section>
         <h3>ทั่วไป <small>เฉพาะเครื่องนี้</small></h3>
