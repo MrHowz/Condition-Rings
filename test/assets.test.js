@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { byId, categories, conditions } from '../src/conditions.js';
-import { statusEffects } from '../src/status-effects.js';
+import { statusEffects, stillImages } from '../src/status-effects.js';
+import { shadowImage } from '../src/fear-tint.js';
 
 const publicDir = path.resolve('public');
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -99,7 +100,12 @@ test('status effects reference valid conditions, valid metadata, static assets, 
       assert.ok(Number.isFinite(effect.duration) && effect.duration > 0, `Intro effect missing duration > 0: ${id}`);
     }
 
-    for (const rawUrl of [effect.intro, effect.resting, effect.static].filter(Boolean)) {
+    const shadow = id === 'frightened' ? shadowImage.url : undefined;
+    const underlay = effect.underlay ? Object.values(effect.underlay) : [];
+    const still = stillImages.get(id);
+    if (still) assert.deepEqual(readPngSize(path.join(publicDir, still.url.split('?')[0])),
+      {width:still.width,height:still.height});
+    for (const rawUrl of [effect.intro, effect.resting, effect.static, shadow, still?.url, ...underlay].filter(Boolean)) {
       const relativePath = rawUrl.split('?')[0].replace(/^\//, '');
       const filePath = path.join(publicDir, relativePath);
       assert.equal(fs.existsSync(filePath), true, `Missing effect asset: ${relativePath}`);

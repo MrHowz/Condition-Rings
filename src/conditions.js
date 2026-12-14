@@ -152,6 +152,7 @@ const categoryColors = {
 export const categories = [
   { id: 'all', label: 'ทั้งหมด' },
   { id: 'active', label: 'ติดอยู่' },
+  { id: 'pinned', label: 'ปักหมุด' },
   { id: 'condition', label: 'Condition' },
   { id: 'spell', label: 'เวท' },
   { id: 'feature', label: 'ความสามารถ' },
@@ -188,6 +189,6 @@ const iconVersions = new Map([
   ...statusArtworkVersions,
 ]);
 export const iconUrl = (id) => new URL(`/badges/v2/${id}.png?v=${iconVersions.get(id) ?? 'original150'}`, window.location.origin).href;
-const badgeId = ({ id, level }) => id === 'exhaustion' ? `${id}-${level}` : id;
+const badgeId = ({ id, level }) => id === 'exhaustion' && level ? `${id}-${level}` : id;
 export const badgeImageUrl = (status) => iconUrl(badgeId(status));
 export const mapBadgeImageUrl = (status) => new URL(`/badges/framed/${badgeId(status)}.png?v=frameless-384-${statusArtworkVersions.get(status.id) ?? 'original'}`, window.location.origin).href;

@@ -1,35 +1,51 @@
+import { defaults } from './room-icons.js';
+import { roomControls, settingsPage } from './settings.js';
+import { summarize } from './selection.js';
+import { batchPanel, demoSelection, renderGroup } from './batch-panel.js';
+import { searchCatalog } from './catalog.js';
+import { setupIcons, tile } from './icon-controls.js';
+import { panelSize } from './panel-layout.js';
 import OBR from '@owlbear-rodeo/sdk';
 import { byId, categories, conditions, mapBadgeImageUrl } from './conditions.js';
 import {
-  MARKER_CONDITION_KEY, MARKER_KEY, PANEL, PREFS_CHANNEL, PREFS_STORAGE_KEY,
-  extensionIconUrl, namespace,
+  PANEL, PREFS_CHANNEL, PREFS_STORAGE_KEY, extensionIconUrl,
 } from './constants.js';
 import { escapeAttr, escapeHtml, escapeSelector } from './html.js';
-import {
-  canEditToken, clearStatuses, isToken, restoreStatuses, ringLayout, statusesOf, writeStatus,
-} from './model.js';
-import { markerChanges, markerItem, tokenMarkers } from './map-markers.js';
-import { readPreferences, writePreferences } from './preferences.js';
-import { statusEffects } from './status-effects.js';
+import { canEditToken, isToken, ringLayout, statusesOf, writeStatus } from './model.js';
+import { applyEdit } from './edits.js';
+import { editClient } from './edit-client.js';
+import { defaultEffectMode, readPreferences, writePreferences } from './preferences.js';
+import { effectiveMode, statusEffects, stillImages, supportsAnimation } from './status-effects.js';
 import { badge, conditionCard } from './view.js';
 import { followTheme } from './theme.js';
 import './style.css';
 
 const app = document.querySelector('#app');
 const demo = !OBR.isAvailable;
-const fixedToken = new URLSearchParams(location.search).get('token');
+const params = new URLSearchParams(location.search);
+const examples = demo && params.has('group') ? demoSelection() : [];
+const tokenIds = demo ? examples.map(t => t.id) : [...new Set(params.getAll('token').filter(Boolean))];
+const fixedToken = !demo && tokenIds[0];
+const multiple = tokenIds.length > 1;
+let batches;
 const validConditionIds = new Set(byId.keys());
+const demoCell = 112;
 const example = { id: 'demo', name: 'นักเดินทางแห่ง Ten-Towns', metadata: {} };
 const preview = new URLSearchParams(location.search).get('preview');
 const initialConditions = demo && statusEffects.has(preview) ? [[preview]]
   : [['exhaustion', 2], ['poisoned'], ['concentration'], ['hexblades-curse']];
 const SLOT_ORDER = { aura: 0, overlay: 1 };
 let catalogImages;
+let icons;
+let roomSettings;
+let roomLayout = defaults;
+let scrollSnapshot;
 let undoClear;
 let noticeTimer;
 let autoFocused = false;
 
-const searchText = (text) => text.toLowerCase().replace(/[’']/g, '').trim();
+let highlightedId;
+let searchMatches = [];
 for (const [id, level] of initialConditions) writeStatus(example, id, true, level);
 
 const state = {
@@ -39,7 +55,6 @@ const state = {
   editable: demo,
   condition: undefined,
   category: 'all',
-  pending: false,
   settingsOpen: false,
   prefs: readPreferences(validConditionIds),
 };
@@ -47,9 +62,9 @@ const state = {
 function setup() {
   document.body.classList.toggle('demo', demo);
   app.innerHTML = `
-    ${demo ? `<section class="demo-board" aria-label="แผนที่จำลอง">
-      <div class="board-heading"><p>Icewind Dale</p><h2>เส้นทางสู่ Ten-Towns</h2></div>
-      <div class="map-grid" aria-label="โทเคนตัวอย่าง">
+    ${examples.length ? `<section class="demo-board"><div class="board-heading"><p>Condition Rings</p><h2>ทดลองแก้หลายโทเคน</h2></div><div id="group-board"></div></section>` : demo ? `<section class="demo-board" aria-label="แผนที่จำลอง">
+      <div class="board-heading"><p>Icewind Dale · Medium · 1 × 1 ช่อง</p><h2>เส้นทางสู่ Ten-Towns</h2></div>
+      <div class="map-grid" style="--grid: ${demoCell}px" aria-label="โทเคนตัวอย่าง">
         <div class="demo-ring" id="demo-ring">
           <div class="demo-token" title="ลากโทเคนเพื่อย้ายทั้งวงไอคอน"><span aria-hidden="true">W</span></div>
           <span class="token-caption">นักเดินทาง</span>
@@ -64,26 +79,21 @@ function setup() {
         <img width="36" height="36" alt="" src="${escapeAttr(extensionIconUrl())}">
         <div><h1>Condition Rings</h1><p>${demo ? 'เดโมแผนที่ · D&D 2024' : 'สถานะบนโทเคน · D&D 2024'}</p></div>
         <div class="header-actions">
-          <button class="icon-btn settings-toggle" id="settings-toggle" type="button" aria-expanded="false" aria-controls="settings-drawer" aria-label="ตั้งค่า" title="ตั้งค่า">
+          <div class="view-switch" role="group" aria-label="มุมมอง">
+            <button type="button" data-view="list" aria-label="Compact List" title="รายการ">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h1m4 0h9M3 10h1m4 0h9M3 15h1m4 0h9"/></svg>
+            </button>
+            <button type="button" data-view="grid" aria-label="Icon Grid" title="ตารางไอคอน">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h5v5h-5z"/></svg>
+            </button>
+          </div>
+          <button class="icon-btn settings-toggle" id="settings-toggle" type="button" aria-expanded="false" aria-controls="settings-page" aria-label="ตั้งค่า" title="ตั้งค่า">
             <span aria-hidden="true">⚙</span>
           </button>
           ${fixedToken ? '<button class="icon-btn close" type="button" aria-label="ปิดแผง" title="ปิดแผง">×</button>' : ''}
         </div>
       </header>
-      <section class="settings-drawer" id="settings-drawer" aria-label="ตั้งค่าเฉพาะเครื่องนี้" hidden>
-        <div class="setting-row">
-          <span class="setting-label" id="effect-mode-label">เอฟเฟกต์บนแผนที่ <small>(เฉพาะเครื่องนี้)</small></span>
-          <div class="segmented" role="group" aria-labelledby="effect-mode-label">
-            <button type="button" data-effect-mode="animated" aria-pressed="false">แอนิเมชัน</button>
-            <button type="button" data-effect-mode="static" aria-pressed="false">ภาพนิ่ง</button>
-            <button type="button" data-effect-mode="off" aria-pressed="false">ปิด</button>
-          </div>
-        </div>
-        <label class="setting-toggle">
-          <input type="checkbox" id="hide-legacy">
-          <span>ซ่อนสถานะ Legacy 2014</span>
-        </label>
-      </section>
+      ${settingsPage()}
       <div class="selection">
         <span id="token-name"></span>
         <div class="selection-meta">
@@ -91,41 +101,107 @@ function setup() {
           <button type="button" id="clear-all" class="clear-all-btn" data-clear="all" hidden>ล้างทั้งหมด</button>
         </div>
       </div>
+      <div id="group-controls" hidden>
+        <span>Exhaustion</span>
+        <button data-step="-1" aria-label="ลด Exhaustion ทุกตัว">−</button>
+        <output aria-label="ช่วงระดับ Exhaustion"></output>
+        <button data-step="1" aria-label="เพิ่ม Exhaustion ทุกตัว">+</button>
+      </div>
+      <dialog id="confirm-clear" aria-labelledby="clear-title">
+        <h2 id="clear-title">ล้างสถานะทั้งหมด</h2>
+        <p></p>
+        <div class="card-actions"><button data-cancel autofocus>ยกเลิก</button><button data-confirm>ยืนยันการล้าง</button></div>
+      </dialog>
+      <div id="active-strip" role="group" aria-label="สถานะที่ติดอยู่" hidden></div>
       <div class="panel-controls" id="panel-controls">
         <div class="search-bar">
           <label class="sr-only" for="search">ค้นหาสถานะ</label>
-          <input id="search" type="search" placeholder="ค้นหาสถานะ ไทย / English / คำย่อ" autocomplete="off">
+          <span id="search-help" class="sr-only">ค้นด้วยชื่อหรือคำย่อ เช่น ADV, DIS, HBC, SoF ใช้ลูกศรเลือกและ Enter เพื่อเปลี่ยนสถานะ</span>
+          <span id="search-status" class="sr-only" role="status"></span>
+          <input id="search" type="search" placeholder="ไทย / English / คำย่อ" aria-describedby="search-help" aria-controls="conditions" autocomplete="off">
         </div>
-        <div class="catalog-filters category-chips" role="group" aria-label="กรองสถานะ">
-          ${categories.map(({ id, label }) => `<button type="button" data-filter="${escapeAttr(id)}" aria-pressed="${id === 'all'}">${escapeHtml(label)}</button>`).join('')}
-        </div>
+        <select id="category" aria-label="กรองสถานะ">
+          ${categories.map(({ id, label }) => `<option value="${escapeAttr(id)}">${escapeHtml(label)}</option>`).join('')}
+        </select>
       </div>
       <p id="read-only" class="message" hidden>อ่านได้อย่างเดียว · การแก้สถานะขึ้นอยู่กับสิทธิ์ของโทเคนในห้อง</p>
       <div class="panel-content" id="panel-content" role="region" aria-label="รายการสถานะ" tabindex="0">
         <div id="conditions" class="conditions"></div>
       </div>
       <div id="message" class="message" role="status" aria-live="polite" hidden></div>
+      <div id="icon-tip" role="tooltip" hidden><strong></strong><span></span></div>
+      <dialog id="icon-detail" aria-label="รายละเอียดสถานะ">
+        <div class="card-body"></div>
+        <div class="card-actions"><button data-pin=""></button><button data-dismiss>ปิด</button></div>
+      </dialog>
       <footer class="panel-footer">
+        <span class="grid-hint">คลิกขวา / กดค้างเพื่อดูรายละเอียด</span>
         <a href="/credits.txt" target="_blank" rel="noopener noreferrer">SRD 5.2.1 · เครดิต</a>
       </footer>
     </section>`;
 
+  if (demo) {
+    const switcher = document.createElement('a');
+    switcher.href = multiple ? '/' : '/?group=1';
+    switcher.textContent = multiple ? 'ลองโทเคนเดียว' : 'ลองหลายโทเคน';
+    app.querySelector('.board-heading').append(switcher);
+  }
+  roomSettings = roomControls(document.querySelector('#settings-page'), OBR, layout => {
+    roomLayout = layout;
+    if (demo && !multiple) renderMap(activeStatuses());
+  });
+  icons = setupIcons(app, activeStatuses, state);
+  batches = batchPanel(() => state.group, submit, announce);
+  document.querySelector('#category').addEventListener('change', event => {
+    setFilter(event.target.value);
+    renderCatalog();
+    document.querySelector('#panel-content').scrollTop = 0;
+  });
   const searchInput = document.querySelector('#search');
+  app.addEventListener('mousedown', event => {
+    if (event.button === 0 && document.activeElement === searchInput
+      && event.target.closest('#conditions [data-pin]')) event.preventDefault();
+  });
   searchInput.addEventListener('input', () => {
+    highlightedId = undefined;
     renderCatalog();
     document.querySelector('#panel-content').scrollTop = 0;
   });
   searchInput.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' || event.isComposing) return;
-    if (!searchInput.value.trim() || !state.token || !state.editable || state.pending) return;
-    const firstToggle = app.querySelector('#conditions [data-toggle]');
-    if (!firstToggle) return;
+    if (event.isComposing || !searchInput.value.trim() || !state.token) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (event.repeat || !highlightedId || !state.editable) return;
+      const enabled = shouldAdd(highlightedId);
+      void changeCondition(highlightedId, enabled);
+      return;
+    }
+    const directions = { ArrowUp: -1, ArrowDown: 1 };
+    if (state.prefs.view === 'grid') {
+      const grid = document.querySelector('#conditions .tiles');
+      if (!grid) return;
+      const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').length;
+      Object.assign(directions, { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns });
+    }
+    const step = directions[event.key];
+    if (!step || !searchMatches.length) return;
     event.preventDefault();
-    const id = firstToggle.dataset.toggle;
-    const enabled = !statusesOf(state.token).some((status) => status.id === id);
-    void changeCondition(id, enabled);
+    const from = searchMatches.findIndex(c => c.id === highlightedId);
+    let next = from + step;
+    if (Math.abs(step) > 1 && (next < 0 || next >= searchMatches.length)) next = from + Math.sign(step);
+    highlight(searchMatches[Math.max(0, Math.min(next, searchMatches.length - 1))].id, true);
   });
 
+  document.querySelector('#individual-effects').addEventListener('change', event => {
+    const id = event.target.dataset.effectId;
+    if (!statusEffects.has(id)) return;
+    savePreferences({ effectOverrides: { ...state.prefs.effectOverrides, [id]: event.target.value } });
+    if (demo && !multiple) renderEffects(activeStatuses());
+  });
+  document.querySelector('#reset-effects').onclick = () => {
+    savePreferences({ effectMode: defaultEffectMode(), effectOverrides: {} });
+    if (demo && !multiple) renderEffects(activeStatuses());
+  };
   document.querySelector('#hide-legacy').addEventListener('change', (event) => {
     savePreferences({ hideLegacy: event.target.checked });
     renderCatalog();
@@ -134,35 +210,40 @@ function setup() {
   document.addEventListener('keydown', handleKeydown);
   window.addEventListener('storage', (event) => {
     if (event.key !== PREFS_STORAGE_KEY && event.key !== null) return;
+    const oldView = state.prefs.view;
     state.prefs = readPreferences(validConditionIds);
+    if (oldView !== state.prefs.view) {
+      state.condition = undefined;
+      void fitPanel();
+    }
     syncSettingsUi();
     renderCatalog();
-    if (demo) renderEffects(statusesOf(state.token));
+    icons.refreshDialog();
+    if (demo && !multiple) renderEffects(activeStatuses());
   });
 
   app.addEventListener('click', handleClick);
   if ('IntersectionObserver' in window) {
     catalogImages = new IntersectionObserver((entries, observer) => {
       for (const { isIntersecting, target } of entries) {
-        if (!isIntersecting || !target.isConnected) continue;
+        if (!isIntersecting || !target.isConnected || !target.dataset.src) continue;
         target.src = target.dataset.src;
         delete target.dataset.src;
         observer.unobserve(target);
       }
     }, { root: document.querySelector('#panel-content'), rootMargin: '112px 0px' });
   }
-  if (demo) setupDrag();
+  if (demo && !multiple) setupDrag();
   syncSettingsUi();
-  render();
+  if (examples.length) applyToken();
+  else render();
 }
 
 function handleKeydown(event) {
-  if (event.key !== 'Escape') return;
+  if (event.key !== 'Escape' || app.querySelector('dialog[open]')) return;
   if (state.settingsOpen) {
     event.preventDefault();
-    state.settingsOpen = false;
-    syncSettingsUi();
-    document.querySelector('#settings-toggle')?.focus();
+    showSettings(false);
     return;
   }
   const search = document.querySelector('#search');
@@ -170,6 +251,7 @@ function handleKeydown(event) {
     event.preventDefault();
     search.value = '';
     renderCatalog();
+    document.querySelector('#panel-content').scrollTop = 0;
     return;
   }
   if (!demo && fixedToken) {
@@ -186,19 +268,95 @@ function savePreferences(patch) {
   }
 }
 
+function showSettings(open) {
+  const panel = app.querySelector('.panel');
+  const content = document.querySelector('#panel-content');
+  const search = document.querySelector('#search');
+  if (open) {
+    scrollSnapshot = { top: content.scrollTop, outer: panel.scrollTop,
+      start: search.selectionStart, end: search.selectionEnd };
+  }
+  state.settingsOpen = open;
+  syncSettingsUi();
+  if (open) {
+    roomSettings.show();
+    panel.scrollTop = 0;
+    document.querySelector('#settings-back').focus({ preventScroll: true });
+  } else {
+    icons.refresh();
+    document.querySelector('#settings-toggle').focus({ preventScroll: true });
+    search.setSelectionRange(scrollSnapshot.start, scrollSnapshot.end);
+    const saved = scrollSnapshot;
+    // The host resizes the iframe after the menu becomes visible. Until
+    // then a taller settings viewport can clamp a list near its bottom.
+    const restore = () => {
+      if (state.settingsOpen || saved !== scrollSnapshot) return;
+      content.scrollTop = saved.top;
+      panel.scrollTop = saved.outer;
+    };
+    restore();
+    if (!demo) {
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      const options = { signal: controller.signal };
+      window.addEventListener('resize', restore, options);
+      for (const type of ['wheel', 'pointerdown', 'keydown']) {
+        window.addEventListener(type, stop, { ...options, capture: true });
+      }
+      setTimeout(stop, 1000);
+    }
+  }
+  void fitPanel();
+}
+
+async function fitPanel() {
+  if (demo || !fixedToken) return;
+  try {
+    const [width, height] = await Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight()]);
+    const size = panelSize(state.settingsOpen ? 'settings' : state.prefs.view, width, height);
+    await Promise.all([OBR.popover.setWidth(PANEL, size.width), OBR.popover.setHeight(PANEL, size.height)]);
+  } catch (error) { console.warn('Condition Rings panel size', error); }
+}
+
 function syncSettingsUi() {
+  app.querySelector('.panel').dataset.layout = state.prefs.view;
+  for (const button of app.querySelectorAll('[data-view]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.view === state.prefs.view));
+  }
   const toggle = document.querySelector('#settings-toggle');
-  const drawer = document.querySelector('#settings-drawer');
+  const page = document.querySelector('#settings-page');
   if (toggle) toggle.setAttribute('aria-expanded', String(state.settingsOpen));
-  if (drawer) drawer.hidden = !state.settingsOpen;
+  page.hidden = !state.settingsOpen;
   for (const btn of app.querySelectorAll('[data-effect-mode]')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.effectMode === state.prefs.effectMode));
   }
+  const { effectMode, effectOverrides } = state.prefs;
+  let enabled = 0;
+  for (const select of app.querySelectorAll('[data-effect-id]')) {
+    const id = select.dataset.effectId;
+    select.value = effectOverrides[id] ?? (supportsAnimation(statusEffects.get(id)) ? 'animated' : 'auto');
+    if (effectiveMode(id, effectMode, effectOverrides) !== 'off') enabled++;
+  }
+  app.querySelector('#effect-count').textContent = `เปิด ${enabled}/${statusEffects.size}`;
+  app.querySelector('#effect-limit').textContent = effectMode === 'off'
+    ? 'ปิดทั้งหมดอยู่ ค่าด้านล่างจะมีผลเมื่อเปิดอีกครั้ง'
+    : effectMode === 'static' ? 'แสดงเฉพาะภาพนิ่งสำหรับเอฟเฟกต์ที่เปิดอยู่'
+      : 'เลือกแอนิเมชัน ภาพนิ่ง หรือปิดแยกแต่ละเอฟเฟกต์ได้';
   const hideLegacy = document.querySelector('#hide-legacy');
   if (hideLegacy) hideLegacy.checked = state.prefs.hideLegacy;
 }
 
+function activeStatuses() {
+  return state.group?.statuses ?? statusesOf(state.token);
+}
+
+function shouldAdd(id) {
+  const status = activeStatuses().find(s => s.id === id);
+  return !status || Boolean(status.partial);
+}
+
 function tokenStatusHeading() {
+  if (state.group) return `เลือก ${state.group.selected} โทเคน`;
   if (state.token) return state.token.name || 'โทเคน';
   if (state.connecting) return 'กำลังเชื่อมต่อฉาก…';
   if (!state.sceneReady) return 'เปิดฉากใน Owlbear Rodeo ก่อน';
@@ -209,19 +367,25 @@ function tokenStatusHeading() {
 function render() {
   const focused = document.activeElement;
   const { read, toggle, delta, pin } = focused?.dataset ?? {};
+  const inDialog = Boolean(focused?.closest('#icon-detail'));
+  const pinnedShortcut = focused?.closest('.shortcuts');
   const keyboardFocus = Boolean(focused?.matches?.(':focus-visible'));
-  const active = statusesOf(state.token);
+  const active = activeStatuses();
 
-  document.querySelector('#token-name').textContent = tokenStatusHeading();
+  const name = document.querySelector('#token-name');
+  name.textContent = tokenStatusHeading();
+  name.title = name.textContent;
   const count = document.querySelector('#count');
-  count.hidden = !state.token;
+  count.hidden = !state.token && !state.group;
   count.textContent = `${active.length} สถานะ`;
   document.querySelector('#panel-controls').hidden = !state.token;
   document.querySelector('#clear-all').hidden = !state.token || !state.editable || !active.length;
   document.querySelector('#read-only').hidden = !state.token || state.editable || state.connecting;
 
+  renderGroup(state.group);
+  icons.refresh();
   renderCatalog();
-  if (demo) renderMap(active);
+  if (demo && !multiple) renderMap(active);
 
   if (state.token && !autoFocused) {
     autoFocused = true;
@@ -231,60 +395,99 @@ function render() {
     }
   }
 
-  if (focused && !focused.isConnected) {
-    const replacement = read ? app.querySelector(`[data-read="${escapeSelector(read)}"]`)
+  if (focused && document.activeElement !== focused) {
+    const replacement = inDialog ? undefined
+      : read ? app.querySelector(`[data-read="${escapeSelector(read)}"]`)
       : pin ? app.querySelector(`[data-pin="${escapeSelector(pin)}"]`) ?? app.querySelector(`[data-read="${escapeSelector(pin)}"]`)
-      : toggle ? app.querySelector(`[data-toggle="${escapeSelector(toggle)}"]`) ?? app.querySelector(`[data-read="${escapeSelector(toggle)}"]`) ?? app.querySelector(`[data-filter="${escapeSelector(state.category)}"]`)
+      : toggle ? app.querySelector(`.catalog-group${pinnedShortcut ? ".shortcuts" : ":not(.shortcuts)"} [data-toggle="${escapeSelector(toggle)}"]`) ?? app.querySelector(`[data-read="${escapeSelector(toggle)}"]`) ?? document.querySelector("#category")
       : delta ? app.querySelector(`[data-delta="${escapeSelector(delta)}"]:enabled`) ?? app.querySelector('[data-delta]:enabled') ?? app.querySelector('[data-read="exhaustion"]')
       : undefined;
-    replacement?.focus({ preventScroll: !keyboardFocus || state.pending });
+    replacement?.focus({ preventScroll: !keyboardFocus });
   }
 }
 
+function highlight(id, scroll = false) {
+  const list = document.querySelector('#conditions');
+  list.querySelector('.search-target')?.classList.remove('search-target');
+  const target = id && list.querySelector(`[data-read="${escapeSelector(id)}"],[data-icon="${escapeSelector(id)}"]`);
+  highlightedId = target ? id : undefined;
+  const status = document.querySelector('#search-status');
+  if (!target) {
+    status.textContent = document.querySelector('#search').value.trim() ? 'ไม่พบสถานะ' : '';
+    return;
+  }
+  target.classList.add('search-target');
+  const condition = byId.get(id);
+  status.textContent = `${condition.name} ${condition.thai} · ${searchMatches.length} รายการ`;
+  if (scroll) target.scrollIntoView({ block: 'nearest' });
+}
+
+const catalogRows = new Map();
 function renderCatalog() {
   const list = document.querySelector('#conditions');
   catalogImages?.disconnect();
   if (!state.token) {
+    searchMatches = [];
+    highlightedId = undefined;
     list.replaceChildren();
     return;
   }
-  const query = searchText(document.querySelector('#search').value);
-  const words = query ? query.split(/\s+/) : [];
-  const active = new Map(statusesOf(state.token).map((status) => [status.id, status]));
+  const query = document.querySelector('#search').value.trim();
+  const active = new Map(activeStatuses().map((status) => [status.id, status]));
   const pinnedSet = new Set(state.prefs.pinned);
-
-  const matches = conditions.filter((condition) => {
-    const isActive = active.has(condition.id);
-    if (state.prefs.hideLegacy && condition.legacy && !isActive) return false;
-    if (state.category === 'active' && !isActive) return false;
-    if (state.category !== 'all' && state.category !== 'active' && condition.kind !== state.category) return false;
-    if (!words.length) return true;
-    const label = searchText(`${condition.name} ${condition.thai} ${condition.id} ${condition.summary}`);
-    return words.every((word) => label.includes(word));
+  const matches = searchCatalog(query, {
+    active, pinned: pinnedSet, category: state.category, hideLegacy: state.prefs.hideLegacy,
   });
+  const pinnedMatches = query || ['active', 'pinned'].includes(state.category) ? []
+    : matches.filter(c => pinnedSet.has(c.id));
+  const grid = state.prefs.view === 'grid';
 
-  const activeMatches = matches.filter(({ id }) => active.has(id));
-  const pinnedMatches = matches.filter(({ id }) => !active.has(id) && pinnedSet.has(id));
-  const availableMatches = matches.filter(({ id }) => !active.has(id) && !pinnedSet.has(id));
-
-  const group = (title, entries) => entries.length ? `
-    <section class="catalog-group">
-      <h2>${escapeHtml(title)}</h2>
-      ${entries.map((condition) => catalogRow(condition, active.get(condition.id), pinnedSet.has(condition.id))).join('')}
-    </section>` : '';
+  // Retain unchanged rows and their decoded images across rapid edits.
+  const sections = [];
+  function group(title, entries, shortcuts = false) {
+    if (!entries.length) return;
+    const section = document.createElement('section');
+    section.className = 'catalog-group' + (shortcuts || grid ? ' tiles' : '');
+    if (shortcuts) section.classList.add('shortcuts');
+    const heading = document.createElement('h2');
+    heading.textContent = title;
+    if (title) section.append(heading);
+    for (const condition of entries) {
+      const id = condition.id;
+      const status = active.get(id);
+      const pinned = pinnedSet.has(id);
+      const slot = (shortcuts ? 'pin' : state.prefs.view) + '/' + id;
+      const key = [state.group?.editable.length, status?.ratio, status?.level ?? Boolean(status), pinned, state.editable, state.condition === id].join('/');
+      let row = catalogRows.get(slot);
+      if (row?.key !== key) {
+        const wrapper = document.createElement('div');
+        wrapper.innerHTML = grid || shortcuts
+          ? tile(condition, status, state.editable, pinned, state.group?.editable.length)
+          : catalogRow(condition, status, pinned);
+        row = { key, element: wrapper.firstElementChild };
+        catalogRows.set(slot, row);
+      }
+      section.append(row.element);
+    }
+    sections.push(section);
+  }
 
   const emptyText = query
     ? 'ไม่พบสถานะที่ตรงกับคำค้น'
+    : state.category === 'pinned' ? 'ยังไม่มีสถานะที่ปักหมุด'
     : state.category === 'active'
       ? 'โทเคนนี้ยังไม่มีสถานะ'
       : 'ไม่มีสถานะในหมวดหมู่นี้';
 
-  list.innerHTML = matches.length
-    ? group('ติดอยู่บนโทเคน', activeMatches)
-      + group('ปักหมุด', pinnedMatches)
-      + group(state.editable ? 'เพิ่มสถานะ' : 'สถานะอื่น ๆ', availableMatches)
-    : `<p class="empty">${escapeHtml(emptyText)}</p>`;
+  if (matches.length) {
+    group('ปักหมุด', pinnedMatches, true);
+    group(pinnedMatches.length ? 'รายการสถานะ' : '', matches);
+    list.replaceChildren(...sections);
+  } else list.innerHTML = `<p class="empty">${escapeHtml(emptyText)}</p>`;
 
+  searchMatches = query ? matches : [];
+  const selected = searchMatches.find(c => c.id === highlightedId) ?? searchMatches[0];
+  highlight(selected?.id);
   if (catalogImages) {
     for (const image of list.querySelectorAll('img[data-src]')) catalogImages.observe(image);
   }
@@ -294,26 +497,28 @@ function catalogRow(condition, status, pinned) {
   const { id, name, thai } = condition;
   const safeId = escapeAttr(id);
   const expanded = state.condition === id;
-  const label = `${status ? 'นำออก' : 'เพิ่ม'} ${thai}`;
+  const remove = status && !status.partial;
+  const ratio = status?.ratio ?? (state.group && state.editable ? '0/' + state.group.editable.length : '');
+  const label = `${remove ? 'นำออก' : 'เพิ่ม'} ${thai} ${ratio}`;
   const pinLabel = `${pinned ? 'เลิกปักหมุด' : 'ปักหมุด'} ${thai}`;
-  const disabled = state.pending ? 'aria-disabled="true"' : '';
   return `<div class="catalog-entry">
-    <div class="condition-row ${status ? 'active' : ''}">
+    <div class="condition-row ${status ? 'active' : ''} ${status?.partial ? 'partial' : ''}">
       <button type="button" class="read" data-read="${safeId}" aria-controls="info-${safeId}" aria-expanded="${expanded}">
         ${badge(id, status, { lazy: Boolean(catalogImages) && !status })}
         <span><strong lang="en">${escapeHtml(name)}</strong><small>${escapeHtml(thai)}${status?.level ? ` · ระดับ ${status.level}` : ''}</small></span>
+        ${ratio ? `<span class="ratio">${ratio}</span>` : ''}
         <span class="row-chevron" aria-hidden="true"></span>
       </button>
       <button type="button" class="pin-btn ${pinned ? 'pinned' : ''}" data-pin="${safeId}" aria-pressed="${pinned}" aria-label="${escapeAttr(pinLabel)}" title="${escapeAttr(pinned ? 'เลิกปักหมุด' : 'ปักหมุด')}">${pinned ? '★' : '☆'}</button>
-      ${state.editable ? `<button type="button" class="toggle" data-toggle="${safeId}" aria-label="${escapeAttr(label)}" title="${escapeAttr(label)}" ${disabled}>${status ? '−' : '+'}</button>` : ''}
+      ${state.editable ? `<button type="button" class="toggle" data-toggle="${safeId}" aria-label="${escapeAttr(label)}" title="${escapeAttr(label)}">${remove ? '−' : '+'}</button>` : ''}
     </div>
     <div id="info-${safeId}" class="inline-detail" ${expanded ? '' : 'hidden'}>
       ${expanded ? conditionCard(condition, status) : ''}
-      ${expanded && status?.level && state.editable ? `<div class="stepper" aria-label="ปรับระดับอ่อนล้า">
+      ${expanded && !multiple && status?.level && state.editable ? `<div class="stepper" aria-label="ปรับระดับอ่อนล้า">
         <span>ระดับอ่อนล้า</span>
-        <button type="button" data-delta="-1" aria-label="ลดระดับอ่อนล้า" ${status.level === 1 ? 'disabled' : ''} ${disabled}>−</button>
+        <button type="button" data-delta="-1" aria-label="ลดระดับอ่อนล้า" ${status.level === 1 ? 'disabled' : ''}>−</button>
         <b>${status.level}</b>
-        <button type="button" data-delta="1" aria-label="เพิ่มระดับอ่อนล้า" ${status.level === 6 ? 'disabled' : ''} ${disabled}>+</button>
+        <button type="button" data-delta="1" aria-label="เพิ่มระดับอ่อนล้า" ${status.level === 6 ? 'disabled' : ''}>+</button>
       </div>` : ''}
     </div>
   </div>`;
@@ -333,15 +538,10 @@ function createStaticEffectElement(id, src, px, mode) {
 function renderEffects(active) {
   const container = document.querySelector('#demo-effects');
   if (!container) return;
-  const mode = state.prefs.effectMode;
-  if (mode === 'off') {
-    container.replaceChildren();
-    return;
-  }
-
+  const modeFor = id => effectiveMode(id, state.prefs.effectMode, state.prefs.effectOverrides);
   const ordered = active
-    .filter(({ id }) => statusEffects.has(id))
-    .map(({ id }) => ({ id, art: statusEffects.get(id) }))
+    .filter(({ id }) => modeFor(id) !== 'off')
+    .map(({ id }) => ({ id, art: statusEffects.get(id), mode: modeFor(id) }))
     .sort((a, b) => {
       const slotDiff = (SLOT_ORDER[a.art.slot] ?? 1) - (SLOT_ORDER[b.art.slot] ?? 1);
       if (slotDiff !== 0) return slotDiff;
@@ -352,24 +552,32 @@ function renderEffects(active) {
   const activeIds = new Set(ordered.map(({ id }) => id));
   const existing = new Map();
   for (const child of [...container.children]) {
-    if (!activeIds.has(child.dataset.effect) || child.dataset.mode !== mode) {
+    if (!activeIds.has(child.dataset.effect) || child.dataset.mode !== modeFor(child.dataset.effect)) {
+      if (child instanceof HTMLVideoElement) {
+        child.pause();
+        child.removeAttribute('src');
+        child.load();
+      }
       child.remove();
     } else {
       existing.set(child.dataset.effect, child);
     }
   }
 
-  for (const { id, art } of ordered) {
-    const px = `${Math.round(112 * (art.scale ?? 1.8))}px`;
+  for (const { id, art, mode } of ordered) {
+    const px = `${demoCell * (art.scale ?? 1.8)}px`;
     const current = existing.get(id);
-    if (current) {
-      container.append(current);
-      continue;
-    }
+    if (current) continue;
 
     const staticSrc = art.static ?? art.resting;
     if (mode === 'static') {
-      container.append(createStaticEffectElement(id, staticSrc, px, mode));
+      const still = stillImages.get(id);
+      const image = createStaticEffectElement(id, still?.url ?? staticSrc, px, mode);
+      if (still) {
+        image.style.width = `${demoCell * still.width / still.height}px`;
+        image.style.height = `${demoCell}px`;
+      }
+      container.append(image);
       continue;
     }
 
@@ -386,15 +594,18 @@ function renderEffects(active) {
     video.dataset.mode = mode;
     video.muted = video.autoplay = video.playsInline = true;
     video.src = initialSrc;
-    video.addEventListener('error', () => {
+    const replaceWithImage = src => {
       if (!video.isConnected) return;
-      video.replaceWith(createStaticEffectElement(id, staticSrc, px, mode));
-    }, { once: true });
+      const image = createStaticEffectElement(id, src, px, mode);
+      image.style.zIndex = video.style.zIndex;
+      video.replaceWith(image);
+    };
+    video.addEventListener('error', () => replaceWithImage(staticSrc), { once: true });
     if (art.intro) {
       video.addEventListener('ended', () => {
         if (!video.isConnected) return;
         if (new URL(art.resting, location.origin).pathname.endsWith('.png')) {
-          video.replaceWith(createStaticEffectElement(id, art.resting, px, mode));
+          replaceWithImage(art.resting);
         } else {
           video.loop = true;
           video.src = art.resting;
@@ -405,12 +616,16 @@ function renderEffects(active) {
     }
     container.append(video);
   }
+  const layers = new Map(ordered.map(({ id }, index) => [id, index]));
+  for (const child of container.children) child.style.zIndex = layers.get(child.dataset.effect);
 }
 
 function renderMap(active) {
   renderEffects(active);
   const markers = document.querySelector('#markers');
-  const positions = ringLayout({ x: 0, y: 0, width: 112, height: 112, size: 21 }, active.length);
+  const size = demoCell * (roomLayout.size / 100);
+  const positions = ringLayout({ x: 0, y: 0, width: demoCell, height: demoCell, size }, active.length, roomLayout);
+  markers.style.setProperty('--demo-size', size + 'px');
   const buttons = [...markers.children];
   const existing = new Map(buttons.map((button) => [button.dataset.map, button]));
   for (const button of buttons) {
@@ -502,243 +717,146 @@ function announce(text, { tone = 'info', undoLabel = '', autoClearMs = 0 } = {})
   }
 }
 
-function showUndoClear(tokenId, previousStatuses) {
+function showUndoClear(tokenId, previousStatuses, clearKey) {
   clearUndoBanner();
   const timer = setTimeout(() => {
     undoClear = undefined;
     announce('');
   }, 5000);
-  undoClear = { tokenId, statuses: previousStatuses, timer };
+  undoClear = { tokenId, statuses: previousStatuses, clearKey, timer };
   announce(`ล้าง ${previousStatuses.length} สถานะแล้ว`, { undoLabel: 'เลิกทำ (Undo)' });
 }
 
-function setSaving(pending) {
-  state.pending = pending;
-  for (const button of app.querySelectorAll('[data-toggle], [data-delta], [data-clear], [data-undo]')) {
-    if (pending) button.setAttribute('aria-disabled', 'true');
-    else button.removeAttribute('aria-disabled');
-  }
+const latest = new Map(examples.map(t => [t.id, t]));
+let queuedRedraw = false;
+function scheduleRedraw() {
+  if (!multiple) return applyToken();
+  if (queuedRedraw) return;
+  queuedRedraw = true;
+  queueMicrotask(() => {
+    queuedRedraw = false;
+    applyToken();
+  });
 }
+const edits = editClient(id => latest.get(id), (token, id) => latest.set(id, token), scheduleRedraw);
 
-function canWriteAttachment(operation) {
-  return player?.role === 'GM' || permissions.includes(`ATTACHMENT_${operation}`);
-}
-
-async function saveWithBadge(tokenId, id, enabled, level, version) {
-  const current = () => version === refreshVersion && state.sceneReady && canEditToken(state.token, player, permissions);
-  const [token] = await OBR.scene.items.getItems([tokenId]);
-  if (!current() || !canEditToken(token, player, permissions)) return false;
-  const operation = !enabled ? 'DELETE' : statusesOf(token).some((s) => s.id === id) ? 'UPDATE' : 'CREATE';
-  const context = canWriteAttachment(operation) && Promise.all([
-    cachedDpi ?? OBR.scene.grid.getDpi(), tokenAttachments ?? OBR.scene.items.getItemAttachments([tokenId]),
-  ]).catch(() => null);
-  const next = { ...token, metadata: { ...token.metadata } };
-  writeStatus(next, id, enabled, level);
-  await OBR.scene.items.updateItems([token], ([draft]) => writeStatus(draft, id, enabled, level));
-  // The saved token is authoritative. The GM also reconciles missed or rejected badge writes.
-  if (!context) return true;
-  const snapshot = await context;
-  if (!snapshot || !current()) return true;
-  try {
-    const [dpi, attachments] = snapshot;
-    const owned = attachments.filter((item) => item.type === 'IMAGE' && item.layer === 'ATTACHMENT'
-      && item.attachedTo === tokenId && item.metadata[MARKER_KEY] === true);
-    const desired = new Map(tokenMarkers(next, dpi).map((marker) => [marker.status.id, marker]));
-    const match = owned.filter((item) => item.metadata[MARKER_CONDITION_KEY] === id);
-    const badgeItem = enabled && !match.length && desired.has(id) && canWriteAttachment('CREATE')
-      ? await markerItem(desired.get(id)) : undefined;
-    if (!current()) return true;
-    const writes = [];
-    if (badgeItem && canWriteAttachment('CREATE')) writes.push(OBR.scene.items.addItems([badgeItem]));
-    if (!enabled && match.length && canWriteAttachment('DELETE')) {
-      writes.push(OBR.scene.items.deleteItems(match.map((item) => item.id)));
-    }
-    if (canWriteAttachment('UPDATE')) {
-      const changed = owned.filter((item) => desired.has(item.metadata[MARKER_CONDITION_KEY]) &&
-        Object.keys(markerChanges(item, desired.get(item.metadata[MARKER_CONDITION_KEY]))).length);
-      if (changed.length) writes.push(OBR.scene.items.updateItems(changed, (drafts) => {
-        for (const draft of drafts) Object.assign(draft, markerChanges(draft, desired.get(draft.metadata[MARKER_CONDITION_KEY])));
-      }));
-    }
-    await Promise.all(writes);
-  } catch (error) {
-    console.warn('Condition Rings: background will reconcile saved status', error);
-  }
-  return true;
-}
-
-async function changeCondition(id, enabled, level) {
-  if (!state.token || !state.editable || state.pending) return;
-  clearUndoBanner();
-  const tokenId = state.token.id;
+async function submit(change, tokenId = fixedToken) {
   if (demo) {
-    writeStatus(example, id, enabled, level);
-    announce('');
-    render();
-  } else {
-    setSaving(true);
-    announce('กำลังบันทึกสถานะ…');
-    try {
-      const version = refreshVersion;
-      const save = () => saveWithBadge(tokenId, id, enabled, level, version);
-      const canSave = navigator.locks ? await navigator.locks.request(`${namespace}/edit/${tokenId}`, save) : await save();
-      announce(canSave ? '' : 'โทเคนไม่อยู่ในฉากแล้ว หรือคุณไม่มีสิทธิ์แก้ไข', { tone: canSave ? 'info' : 'error' });
-    } catch (error) {
-      console.error('Condition Rings', error);
-      announce('บันทึกสถานะไม่ได้ ลองใหม่อีกครั้ง', { tone: 'error' });
-    } finally {
-      setSaving(false);
-    }
+    const op = { ...change, key: crypto.randomUUID() };
+    const affected = applyEdit(multiple ? latest.get(tokenId) : example, op);
+    if (multiple) scheduleRedraw();
+    else render();
+    return { key: op.key, affected };
   }
+  return edits.submit(change, tokenId);
 }
 
-async function saveClearAll(tokenId, version) {
-  const current = () => version === refreshVersion && state.sceneReady && canEditToken(state.token, player, permissions);
-  const [token] = await OBR.scene.items.getItems([tokenId]);
-  if (!current() || !canEditToken(token, player, permissions)) return false;
-  const attachmentsPromise = canWriteAttachment('DELETE')
-    ? Promise.resolve(tokenAttachments ?? OBR.scene.items.getItemAttachments([tokenId])).catch(() => null)
-    : null;
-  await OBR.scene.items.updateItems([token], ([draft]) => clearStatuses(draft));
-  if (!attachmentsPromise) return true;
-  const attachments = await attachmentsPromise;
-  if (!attachments || !current()) return true;
+async function changeCondition(id, enabled, delta) {
+  if (!state.token || !state.editable) return;
+  if (multiple) return batches.change({ kind: 'set', id, enabled });
+  const version = refreshVersion;
+  if (!undoClear) announce('');
   try {
-    const owned = attachments.filter((item) => item.type === 'IMAGE' && item.layer === 'ATTACHMENT'
-      && item.attachedTo === tokenId && item.metadata[MARKER_KEY] === true);
-    if (owned.length && canWriteAttachment('DELETE')) {
-      await OBR.scene.items.deleteItems(owned.map((item) => item.id));
-    }
+    await submit(delta ? { kind: 'step', id, delta } : { kind: 'set', id, enabled });
   } catch (error) {
-    console.warn('Condition Rings: background will reconcile cleared statuses', error);
+    console.error('Condition Rings', error);
+    if (version === refreshVersion) announce('บันทึกไม่ได้ โปรดตรวจสิทธิ์และลองอีกครั้ง', {
+      tone: 'error', undoLabel: undoClear ? 'เลิกทำ (Undo)' : '',
+    });
   }
-  return true;
-}
-
-async function saveRestoreAll(tokenId, statuses, version) {
-  const current = () => version === refreshVersion && state.sceneReady && canEditToken(state.token, player, permissions);
-  const [token] = await OBR.scene.items.getItems([tokenId]);
-  if (!current() || !canEditToken(token, player, permissions)) return false;
-  const context = canWriteAttachment('CREATE')
-    ? Promise.all([
-      cachedDpi ?? OBR.scene.grid.getDpi(),
-      tokenAttachments ?? OBR.scene.items.getItemAttachments([tokenId]),
-    ]).catch(() => null)
-    : null;
-  const next = { ...token, metadata: { ...token.metadata } };
-  restoreStatuses(next, statuses);
-  await OBR.scene.items.updateItems([token], ([draft]) => restoreStatuses(draft, statuses));
-  if (!context) return true;
-  const snapshot = await context;
-  if (!snapshot || !current()) return true;
-  try {
-    const [dpi, attachments] = snapshot;
-    const owned = new Set(attachments
-      .filter((item) => item.type === 'IMAGE' && item.layer === 'ATTACHMENT'
-        && item.attachedTo === tokenId && item.metadata[MARKER_KEY] === true)
-      .map((item) => item.metadata[MARKER_CONDITION_KEY]));
-    const missing = tokenMarkers(next, dpi).filter((marker) => !owned.has(marker.status.id));
-    if (missing.length && canWriteAttachment('CREATE')) {
-      const added = await Promise.all(missing.map(markerItem));
-      if (current()) await OBR.scene.items.addItems(added);
-    }
-  } catch (error) {
-    console.warn('Condition Rings: background will reconcile restored statuses', error);
-  }
-  return true;
 }
 
 async function clearAllConditions() {
-  if (!state.token || !state.editable || state.pending) return;
-  const previousStatuses = statusesOf(state.token).map((status) => ({ ...status }));
-  if (!previousStatuses.length) return;
+  if (!state.token || !state.editable || !activeStatuses().length) return;
   const tokenId = state.token.id;
-  if (demo) {
-    clearStatuses(example);
-    state.condition = undefined;
-    render();
-    document.querySelector('#search')?.focus({ preventScroll: true });
-    showUndoClear(tokenId, previousStatuses);
-  } else {
-    setSaving(true);
-    announce('กำลังล้างสถานะทั้งหมด…');
-    try {
-      const version = refreshVersion;
-      const save = () => saveClearAll(tokenId, version);
-      const canSave = navigator.locks ? await navigator.locks.request(`${namespace}/edit/${tokenId}`, save) : await save();
-      if (canSave) {
-        state.condition = undefined;
-        render();
-        document.querySelector('#search')?.focus({ preventScroll: true });
-        showUndoClear(tokenId, previousStatuses);
-      } else {
-        announce('โทเคนไม่อยู่ในฉากแล้ว หรือคุณไม่มีสิทธิ์แก้ไข', { tone: 'error' });
-      }
-    } catch (error) {
-      console.error('Condition Rings', error);
-      announce('ล้างสถานะไม่ได้ ลองใหม่อีกครั้ง', { tone: 'error' });
-    } finally {
-      setSaving(false);
-    }
+  const version = refreshVersion;
+  state.condition = undefined;
+  announce('');
+  try {
+    const result = await submit({ kind: 'clear' });
+    if (version !== refreshVersion || state.token?.id !== tokenId) return;
+    if (result.affected.length) showUndoClear(tokenId, result.affected, result.key);
+  } catch (error) {
+    console.error('Condition Rings', error);
+    if (version === refreshVersion) announce('ล้างสถานะไม่ได้ ลองใหม่อีกครั้ง', { tone: 'error' });
   }
 }
 
 async function undoClearAll() {
-  if (!undoClear || !state.token || !state.editable || state.pending) return;
-  if (undoClear.tokenId !== state.token.id) {
-    announce('');
-    return;
-  }
-  const { tokenId, statuses } = undoClear;
-  clearUndoBanner();
-  if (demo) {
-    restoreStatuses(example, statuses);
-    render();
-    announce(`กู้คืน ${statuses.length} สถานะแล้ว`, { autoClearMs: 2500 });
-  } else {
-    setSaving(true);
-    announce('กำลังกู้คืนสถานะ…');
-    try {
-      const version = refreshVersion;
-      const save = () => saveRestoreAll(tokenId, statuses, version);
-      const canSave = navigator.locks ? await navigator.locks.request(`${namespace}/edit/${tokenId}`, save) : await save();
-      announce(canSave ? `กู้คืน ${statuses.length} สถานะแล้ว` : 'โทเคนไม่อยู่ในฉากแล้ว หรือคุณไม่มีสิทธิ์แก้ไข', {
-        tone: canSave ? 'info' : 'error',
-        autoClearMs: canSave ? 2500 : 0,
-      });
-    } catch (error) {
-      console.error('Condition Rings', error);
-      announce('กู้คืนสถานะไม่ได้ ลองใหม่อีกครั้ง', { tone: 'error' });
-    } finally {
-      setSaving(false);
-    }
+  if (!undoClear || !state.editable || undoClear.tokenId !== state.token?.id) return;
+  const { statuses, clearKey } = undoClear;
+  const version = refreshVersion;
+  announce('');
+  try {
+    const { affected } = await submit({ kind: 'undo', clearKey, entries: statuses });
+    if (version !== refreshVersion) return;
+    const skipped = statuses.length - affected.length;
+    announce(`กู้คืน ${affected.length} สถานะแล้ว` + (skipped ? ` ข้าม ${skipped} ที่เปลี่ยนแล้ว` : ''),
+      { autoClearMs: 2500 });
+  } catch (error) {
+    console.error('Condition Rings', error);
+    if (version === refreshVersion) announce('กู้คืนสถานะไม่ได้ ลองใหม่อีกครั้ง', { tone: 'error' });
   }
 }
 
 function togglePin(id) {
   if (!validConditionIds.has(id)) return;
+  const content = document.querySelector('#panel-content');
+  const search = document.querySelector('#search');
+  const typing = document.activeElement === search;
+  const offset = content.scrollTop;
   const pinned = state.prefs.pinned.includes(id)
     ? state.prefs.pinned.filter((item) => item !== id)
     : [...state.prefs.pinned, id];
   savePreferences({ pinned });
   renderCatalog();
+  content.scrollTop = offset;
+  if (document.querySelector('#icon-detail').open) {
+    icons.refreshDialog();
+    return;
+  }
+  if (typing) return;
+  (content.querySelector(`[data-pin="${escapeSelector(id)}"]`) ?? document.querySelector('#search')).focus({ preventScroll: true });
 }
 
 function handleClick(event) {
   const button = event.target.closest('button');
   if (!button || button.getAttribute('aria-disabled') === 'true') return;
-  const { read, map, toggle, delta, filter, clear, undo, pin, effectMode } = button.dataset;
-  if (button.id === 'settings-toggle') {
-    state.settingsOpen = !state.settingsOpen;
-    syncSettingsUi();
+  const { read, map, toggle, delta, clear, undo, pin, effectMode } = button.dataset;
+  if (button.dataset.view) {
+    if (button.dataset.view === state.prefs.view) return;
+    state.condition = undefined;
+    savePreferences({ view: button.dataset.view });
+    renderCatalog();
+    document.querySelector('#panel-content').scrollTop = 0;
+    void fitPanel();
+  } else if (button.dataset.step) {
+    void batches.change({ kind: 'step', id: 'exhaustion', delta: Number(button.dataset.step) });
+  } else if (button.hasAttribute('data-expand')) {
+    icons.expand();
+  } else if (button.dataset.remove) {
+    const id = button.dataset.remove;
+    if (!state.editable) return icons.open(id, button);
+    const index = activeStatuses().findIndex(s => s.id === id);
+    void changeCondition(id, false);
+    queueMicrotask(() => {
+      const remaining = app.querySelectorAll('[data-remove]');
+      (remaining[index] ?? remaining[index - 1] ?? document.querySelector('#search')).focus({ preventScroll: true });
+    });
+  } else if (button.dataset.icon && !state.editable) {
+    icons.open(button.dataset.icon, button);
+  } else if (button.id === 'settings-toggle' || button.id === 'settings-back') {
+    showSettings(!state.settingsOpen);
   } else if (effectMode) {
     savePreferences({ effectMode });
-    if (demo) renderEffects(statusesOf(state.token));
+    if (demo && !multiple) renderEffects(activeStatuses());
   } else if (undo === 'clear') {
-    void undoClearAll();
+    if (multiple) void batches.undo();
+    else void undoClearAll();
   } else if (pin) {
     togglePin(pin);
   } else if (read || map) {
+    if (map && state.prefs.view === 'grid') return icons.open(map, button);
     if (map) {
       document.querySelector('#search').value = '';
       setFilter('active');
@@ -747,44 +865,52 @@ function handleClick(event) {
     state.condition = state.condition === id ? undefined : id;
     render();
     if (state.condition) app.querySelector(`[data-read="${escapeSelector(state.condition)}"]`)?.scrollIntoView({ block: 'nearest' });
-  } else if (filter) {
-    setFilter(filter);
-    renderCatalog();
-    document.querySelector('#panel-content').scrollTop = 0;
   } else if (clear) {
-    void clearAllConditions();
+    if (multiple) batches.change({ kind: 'clear' });
+    else void clearAllConditions();
   } else if (toggle) {
-    const enabled = !statusesOf(state.token).some(({ id }) => id === toggle);
+    const enabled = shouldAdd(toggle);
     void changeCondition(toggle, enabled);
   } else if (delta) {
-    const status = statusesOf(state.token).find(({ id }) => id === 'exhaustion');
-    if (status) void changeCondition(status.id, true, Math.max(1, Math.min(6, status.level + Number(delta))));
+    const status = activeStatuses().find(({ id }) => id === 'exhaustion');
+    if (status) void changeCondition(status.id, true, Number(delta));
   } else if (button.classList.contains('close')) {
     void OBR.popover.close(PANEL);
   }
 }
 
 function setFilter(category) {
+  highlightedId = undefined;
   state.category = category;
-  for (const button of app.querySelectorAll('[data-filter]')) {
-    button.setAttribute('aria-pressed', String(button.dataset.filter === category));
-  }
+  document.querySelector('#category').value = category;
 }
 
-let latestToken;
-let cachedDpi;
-let tokenAttachments;
+let groupSignature;
 let itemsRevision = 0;
 let refreshVersion = 0;
 let lastRenderedSceneReady = false;
 let lastRenderedConnecting = !demo;
-let player;
-let permissions = [];
+let player = demo ? { id: 'me', role: 'PLAYER' } : undefined;
+let permissions = demo ? ['CHARACTER_UPDATE', 'CHARACTER_OWNER_ONLY'] : [];
 
 function applyToken() {
   if (state.connecting) return;
+  if (multiple) {
+    const tokens = state.sceneReady ? tokenIds.map(id => edits.preview(id)) : [];
+    const group = summarize(tokens, tokenIds.length, player, permissions);
+    state.group = state.sceneReady ? group : undefined;
+    state.token = group.visible[0];
+    state.editable = group.editable.length > 0;
+    const signature = JSON.stringify([state.sceneReady, group.visible.map(t => [t.id, statusesOf(t)]), group.editable.map(t => t.id)]);
+    if (signature !== groupSignature) {
+      groupSignature = signature;
+      render();
+    }
+    return;
+  }
+  const latestToken = latest.get(fixedToken);
   const token = state.sceneReady && isToken(latestToken)
-    && (latestToken.visible || player?.role === 'GM') ? latestToken : undefined;
+    && (latestToken.visible || player?.role === 'GM') ? edits.preview(fixedToken) : undefined;
   const previous = state.token;
   const editable = canEditToken(token, player, permissions);
   const sceneReadyChanged = lastRenderedSceneReady !== state.sceneReady;
@@ -792,7 +918,7 @@ function applyToken() {
   if (token?.id !== previous?.id) {
     state.condition = undefined;
     clearUndoBanner();
-    if (!state.pending) announce('');
+    announce('');
   }
   const shouldRender = connectingChanged || sceneReadyChanged || token?.id !== previous?.id
     || token?.name !== previous?.name || editable !== state.editable
@@ -808,26 +934,24 @@ async function refreshScene(active) {
   const version = ++refreshVersion;
   const revision = itemsRevision;
   state.sceneReady = active;
-  cachedDpi = undefined;
-  tokenAttachments = undefined;
+  edits.reset();
+  if (multiple) batches.reset();
+  latest.clear();
   if (active && fixedToken) {
-    void OBR.scene.grid.getDpi().then((dpi) => {
-      if (version === refreshVersion && cachedDpi === undefined) cachedDpi = dpi;
-    }).catch(() => {});
-    void OBR.scene.items.getItemAttachments([fixedToken]).then((items) => {
-      if (version === refreshVersion && tokenAttachments === undefined) tokenAttachments = items;
-    }).catch(() => {});
-    const [token] = await OBR.scene.items.getItems([fixedToken]);
+    const tokens = await OBR.scene.items.getItems(tokenIds);
     if (version !== refreshVersion) return;
-    if (revision === itemsRevision) latestToken = token;
-  } else latestToken = undefined;
+    if (revision === itemsRevision) for (const token of tokens) latest.set(token.id, token);
+  }
   applyToken();
 }
 
 async function connect() {
+  roomSettings.connect();
+  const selectedIds = new Set(tokenIds);
   let receivedPermissions = false;
   OBR.player.onChange((currentPlayer) => {
     player = currentPlayer;
+    roomSettings.role(player.role);
     applyToken();
   });
   OBR.room.onPermissionsChange((currentPermissions) => {
@@ -837,11 +961,10 @@ async function connect() {
   });
   OBR.scene.items.onChange((items) => {
     itemsRevision++;
-    latestToken = items.find(({ id }) => id === fixedToken);
-    tokenAttachments = items.filter((item) => item.attachedTo === fixedToken);
-    applyToken();
+    latest.clear();
+    for (const item of items) if (selectedIds.has(item.id)) latest.set(item.id, item);
+    scheduleRedraw();
   });
-  OBR.scene.grid.onChange((grid) => { cachedDpi = grid.dpi; });
   OBR.scene.onReadyChange((active) => void refreshScene(active).catch(connectionError));
   const version = refreshVersion;
   const [role, initialPermissions] = await Promise.all([
@@ -849,6 +972,7 @@ async function connect() {
     OBR.scene.isReady().then((ready) => version === refreshVersion ? refreshScene(ready) : undefined),
   ]);
   player ??= { id: OBR.player.id, role };
+  roomSettings.role(player.role);
   if (!receivedPermissions) permissions = initialPermissions;
   state.connecting = false;
   applyToken();

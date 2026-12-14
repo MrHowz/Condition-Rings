@@ -1,0 +1,90 @@
+import { namespace, statusesOf, writeStatus, clearStatuses, restoreStatuses } from './model.js';
+import { byId } from './conditions.js';
+
+export const EDIT = namespace + '/edit';
+export const RESULT = EDIT + '/result';
+const BATCH = EDIT + '/batch';
+const CLEARED = EDIT + '/cleared';
+
+// A clear owns only the entries it removed. Any later edit invalidates its
+// claim on that condition, even if the condition is subsequently removed.
+export function applyEdit(token, op) {
+  const before = statusesOf(token);
+  const meta = token.metadata;
+  let affected = [];
+  if (op.kind === 'clear') {
+    if (!before.length || (op.expected && JSON.stringify(op.expected) !== JSON.stringify(before))) return [];
+    meta[CLEARED] = { key: op.key, ids: before.map(s => s.id) };
+    clearStatuses(token);
+    affected = before;
+  } else if (op.kind === 'undo') {
+    const claim = meta[CLEARED];
+    if (!claim || claim.key !== op.clearKey) return [];
+    affected = op.entries.filter(s => claim.ids.includes(s.id) && !before.some(t => t.id === s.id));
+    restoreStatuses(token, [...before, ...affected]);
+    delete meta[CLEARED];
+  } else {
+    if (!byId.has(op.id)) throw new Error('Unknown condition');
+    const current = before.find(s => s.id === op.id);
+    if (op.kind === 'reverse') {
+      const receipt = meta[BATCH]?.[op.id];
+      if (!receipt || receipt.key !== op.originalKey || receipt.after !== (current ? current.level ?? 1 : 0)) return [];
+      writeStatus(token, op.id, receipt.before > 0, receipt.before);
+    } else if (op.kind === 'step' && op.id === 'exhaustion' && (op.delta === 1 || op.delta === -1)) {
+      if (!current && !op.batch) return [];
+      const previous = current?.level ?? 0;
+      const level = Math.min(6, Math.max(op.batch ? 0 : 1, previous + op.delta));
+      if (level === previous) return [];
+      writeStatus(token, op.id, level > 0, level);
+    } else if (op.kind === 'set' && typeof op.enabled === 'boolean') {
+      if (Boolean(current) === op.enabled) return [];
+      writeStatus(token, op.id, op.enabled);
+    } else throw new Error('Invalid edit');
+    const claim = meta[CLEARED];
+    if (claim?.ids?.includes(op.id)) {
+      const ids = claim.ids.filter(id => id !== op.id);
+      if (ids.length) meta[CLEARED] = { ...claim, ids };
+      else delete meta[CLEARED];
+    }
+    affected = [{ id: op.id }];
+  }
+  // One receipt per condition. A later edit of the same condition
+  // invalidates Undo even if a subsequent change restores the same value.
+  if (meta[BATCH] || op.batch) {
+    const receipts = { ...meta[BATCH] };
+    for (const { id } of affected) delete receipts[id];
+    if (op.batch && affected.length) {
+      const from = before.find(s => s.id === op.id);
+      const to = statusesOf(token).find(s => s.id === op.id);
+      receipts[op.id] = { key: op.key, before: from ? from.level ?? 1 : 0, after: to ? to.level ?? 1 : 0 };
+    }
+    if (Object.keys(receipts).length) meta[BATCH] = receipts;
+    else delete meta[BATCH];
+  }
+  meta[EDIT] = op.key;
+  return affected;
+}
+
+export function projected(token, pending) {
+  if (!token || !pending.length) return token;
+  const result = { ...token, metadata: { ...token.metadata } };
+  // An item event can precede the acknowledgement of a step.
+  const applied = pending.findLastIndex(op => op.key === token.metadata[EDIT]);
+  for (const op of pending.slice(applied + 1)) {
+    if (op.tokenId === token.id) applyEdit(result, op);
+  }
+  return result;
+}
+
+export function createQueue() {
+  const tails = new Map();
+  return (id, work) => {
+    const previous = tails.get(id) ?? Promise.resolve();
+    const task = previous.then(work);
+    const tail = task.catch(() => {}).finally(() => {
+      if (tails.get(id) === tail) tails.delete(id);
+    });
+    tails.set(id, tail);
+    return task;
+  };
+}

@@ -1,8 +1,8 @@
 import OBR from '@owlbear-rodeo/sdk';
 import { byId } from './conditions.js';
-import { DETAIL, MARKER_CONDITION_KEY, MARKER_KEY, namespace } from './constants.js';
-import { canEditToken, isToken, statusesOf, writeStatus } from './model.js';
-import { markerChanges, tokenMarkers } from './map-markers.js';
+import { DETAIL } from './constants.js';
+import { canEditToken, isToken, statusesOf } from './model.js';
+import { editClient } from './edit-client.js';
 import { conditionCard } from './view.js';
 import { followTheme } from './theme.js';
 import './style.css';
@@ -26,7 +26,7 @@ let player;
 let permissions = [];
 let loaded = !OBR.isAvailable;
 let loadError = false;
-let pending = false;
+const edits = editClient(() => latestToken, token => { latestToken = token; }, () => render());
 
 function setStatusMessage(text, { error = false } = {}) {
   statusEl.textContent = text;
@@ -50,11 +50,7 @@ function fitPopover() {
   observer.observe(document.body, { box: 'border-box' });
 }
 
-function canWriteAttachment(operation) {
-  return player?.role === 'GM' || permissions.includes(`ATTACHMENT_${operation}`);
-}
-
-function render(token = latestToken) {
+function render(token = edits.preview()) {
   if (!loaded) return;
   if (loadError) {
     const errorHtml = '<p class="empty">เชื่อมกับฉากไม่ได้ ลองเปิดใหม่อีกครั้ง</p>';
@@ -69,7 +65,6 @@ function render(token = latestToken) {
   const status = visible && isToken(token) && condition
     && statusesOf(token).find(({ id }) => id === condition.id);
   const editable = Boolean(status && canEditToken(token, player, permissions));
-  const disabled = pending ? 'aria-disabled="true"' : '';
 
   let nextContent;
   if (!status) {
@@ -78,15 +73,15 @@ function render(token = latestToken) {
     const stepperHtml = editable && condition.id === 'exhaustion' && status.level
       ? `<div class="stepper" aria-label="ปรับระดับอ่อนล้า">
           <span>ระดับอ่อนล้า</span>
-          <button type="button" data-delta="-1" aria-label="ลดระดับอ่อนล้า" ${status.level === 1 ? 'disabled' : ''} ${disabled}>−</button>
+          <button type="button" data-delta="-1" aria-label="ลดระดับอ่อนล้า" ${status.level === 1 ? 'disabled' : ''}>−</button>
           <b>${status.level}</b>
-          <button type="button" data-delta="1" aria-label="เพิ่มระดับอ่อนล้า" ${status.level === 6 ? 'disabled' : ''} ${disabled}>+</button>
+          <button type="button" data-delta="1" aria-label="เพิ่มระดับอ่อนล้า" ${status.level === 6 ? 'disabled' : ''}>+</button>
         </div>`
       : '';
     const actionsHtml = editable
       ? `<div class="detail-actions">
           ${stepperHtml}
-          <button type="button" class="detail-remove-btn" data-remove="condition" ${disabled}>นำสถานะนี้ออก</button>
+          <button type="button" class="detail-remove-btn" data-remove="condition">นำสถานะนี้ออก</button>
         </div>`
       : '';
     nextContent = conditionCard(condition, status, { headingTag: 'h1' }) + actionsHtml;
@@ -98,71 +93,16 @@ function render(token = latestToken) {
   }
 }
 
-async function saveQuickAction(enabled, level) {
-  const [token] = await OBR.scene.items.getItems([tokenId]);
-  if (!canEditToken(token, player, permissions)) return false;
-
-  const next = { ...token, metadata: { ...token.metadata } };
-  writeStatus(next, condition.id, enabled, level);
-  await OBR.scene.items.updateItems([token], ([draft]) => writeStatus(draft, condition.id, enabled, level));
-
-  const operation = enabled ? 'UPDATE' : 'DELETE';
-  if (!canWriteAttachment(operation)) return true;
-
+async function applyQuickAction(delta) {
+  if (!OBR.isAvailable || !condition || !canEditToken(latestToken, player, permissions)) return;
+  setStatusMessage('');
   try {
-    const [dpi, attachments] = await Promise.all([
-      OBR.scene.grid.getDpi(),
-      OBR.scene.items.getItemAttachments([tokenId]),
-    ]);
-    const owned = attachments.filter((item) => item.type === 'IMAGE' && item.layer === 'ATTACHMENT'
-      && item.attachedTo === tokenId && item.metadata[MARKER_KEY] === true);
-    const match = owned.filter((item) => item.metadata[MARKER_CONDITION_KEY] === condition.id);
-    const desired = new Map(tokenMarkers(next, dpi).map((marker) => [marker.status.id, marker]));
-
-    const writes = [];
-    if (!enabled && match.length && canWriteAttachment('DELETE')) {
-      writes.push(OBR.scene.items.deleteItems(match.map((item) => item.id)));
-    }
-    if (canWriteAttachment('UPDATE')) {
-      const changed = owned.filter((item) => desired.has(item.metadata[MARKER_CONDITION_KEY])
-        && Object.keys(markerChanges(item, desired.get(item.metadata[MARKER_CONDITION_KEY]))).length);
-      if (changed.length) {
-        writes.push(OBR.scene.items.updateItems(changed, (drafts) => {
-          for (const draft of drafts) {
-            Object.assign(draft, markerChanges(draft, desired.get(draft.metadata[MARKER_CONDITION_KEY])));
-          }
-        }));
-      }
-    }
-    await Promise.all(writes);
-  } catch (error) {
-    console.warn('Condition Rings: background will reconcile detail action', error);
-  }
-  return true;
-}
-
-async function applyQuickAction(enabled, level) {
-  if (!OBR.isAvailable || !tokenId || !condition || pending) return;
-  pending = true;
-  render();
-  setStatusMessage(enabled ? 'กำลังอัปเดตระดับ…' : 'กำลังนำสถานะออก…');
-  try {
-    const run = () => saveQuickAction(enabled, level);
-    const ok = navigator.locks ? await navigator.locks.request(`${namespace}/edit/${tokenId}`, run) : await run();
-    if (!ok) {
-      setStatusMessage('โทเคนไม่อยู่ในฉากแล้ว หรือคุณไม่มีสิทธิ์แก้ไข', { error: true });
-      return;
-    }
-    setStatusMessage('');
-    if (!enabled) {
-      await OBR.popover.close(DETAIL);
-    }
+    await edits.submit(delta ? { kind: 'step', id: condition.id, delta }
+      : { kind: 'set', id: condition.id, enabled: false });
+    if (!delta) await OBR.popover.close(DETAIL);
   } catch (error) {
     console.error('Condition Rings', error);
-    setStatusMessage('บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง', { error: true });
-  } finally {
-    pending = false;
-    render();
+    setStatusMessage('บันทึกไม่สำเร็จ ตรวจสอบสิทธิ์แล้วลองอีกครั้ง', { error: true });
   }
 }
 
@@ -177,11 +117,7 @@ detail.addEventListener('click', (event) => {
   if (remove === 'condition') {
     void applyQuickAction(false);
   } else if (delta && condition?.id === 'exhaustion') {
-    const current = statusesOf(latestToken).find(({ id }) => id === 'exhaustion');
-    if (current) {
-      const nextLevel = Math.max(1, Math.min(6, current.level + Number(delta)));
-      if (nextLevel !== current.level) void applyQuickAction(true, nextLevel);
-    }
+    void applyQuickAction(Number(delta));
   }
 });
 
@@ -214,6 +150,7 @@ if (OBR.isAvailable) {
     });
     OBR.scene.onReadyChange((ready) => {
       if (!ready) {
+        edits.reset();
         updated = true;
         latestToken = undefined;
         render();

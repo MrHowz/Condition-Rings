@@ -30,6 +30,8 @@ test('sanitizePreferences validates effectMode, hideLegacy, and pinned IDs', () 
   }, validIds);
 
   assert.deepEqual(clean, {
+    effectOverrides: {},
+    view: 'list',
     effectMode: 'static',
     hideLegacy: true,
     pinned: ['poisoned', 'restrained'],
@@ -52,6 +54,8 @@ test('readPreferences and writePreferences persist safely and recover from stora
   }, validIds, storage);
 
   assert.deepEqual(written, {
+    effectOverrides: {},
+    view: 'list',
     effectMode: 'off',
     hideLegacy: true,
     pinned: ['poisoned'],

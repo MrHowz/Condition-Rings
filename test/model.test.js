@@ -191,24 +191,30 @@ test('effectMarkers orders aura < overlay < badges and respects static and off m
   const badges = markers.filter((m) => !m.effect);
   const effects = markers.filter((m) => m.effect);
   assert.equal(badges.length, 7);
-  assert.equal(effects.length, 5);
+  assert.equal(effects.length, 6);
 
   const byEffectId = new Map(effects.map((m) => [m.effect.id, m]));
-  assert.ok(byEffectId.get('radiant-soul').zIndex > token.zIndex);
-  assert.ok(byEffectId.get('radiant-soul').zIndex < byEffectId.get('hexblades-curse').zIndex);
+  assert.equal(byEffectId.get('radiant-soul').layer, 'PROP');
+  for (const marker of effects.filter(m => m.effect.id !== 'radiant-soul')) {
+    assert.equal(marker.layer, 'ATTACHMENT');
+  }
   assert.ok(byEffectId.get('hexblades-curse').zIndex < byEffectId.get('restrained').zIndex);
   assert.ok(byEffectId.get('restrained').zIndex < byEffectId.get('poisoned').zIndex);
   assert.ok(byEffectId.get('poisoned').zIndex < byEffectId.get('frightened').zIndex);
+  assert.ok(byEffectId.get('frightened').zIndex < byEffectId.get('charmed').zIndex);
+  assert.equal(byEffectId.get('charmed').effect.intro, true);
   for (const badge of badges) {
     for (const effect of effects) {
       assert.ok(badge.zIndex > effect.zIndex, 'condition badge zIndex must be higher than effect zIndex');
     }
   }
   assert.equal(byEffectId.get('radiant-soul').effect.intro, true);
-  assert.equal(byEffectId.get('poisoned').effect.intro, false);
+  assert.equal(byEffectId.get('poisoned').effect.intro, true);
 
   const staticEffects = effectMarkers(token, 150, () => true, 'static');
-  assert.equal(staticEffects.length, 5);
+  assert.equal(staticEffects.length, 6);
+  assert.ok(staticEffects.some(m => m.effect.id === 'charmed'));
+  assert.equal(staticEffects.find(m => m.effect.id === 'radiant-soul').layer, 'PROP');
   for (const effect of staticEffects) {
     assert.equal(effect.effect.intro, false);
     assert.equal(effect.effect.staticOnly, true);

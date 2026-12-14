@@ -1,4 +1,5 @@
-import { buildImage } from '@owlbear-rodeo/sdk';
+import { TINT_COLOR, TINT_OPACITY } from './poison-tint.js';
+import { buildImage, buildPath } from '@owlbear-rodeo/sdk';
 import { byId, mapBadgeImageUrl } from './conditions.js';
 import { MARKER_KEY, MARKER_CONDITION_KEY } from './constants.js';
 import { EFFECT_KEY, ORBIT_KEY, effectId, sceneMarkers, tokenMarkers, effectMarkers } from './marker-layout.js';
@@ -50,8 +51,11 @@ function markerText({ status, effect }) {
   return { name: effect ? `${name} · Effect` : name, description: `${thai} · ${summary}` };
 }
 
-function markerImage({ status, effect }) {
-  const art = effect && statusEffects.get(effect.id);
+function markerImage({ status, effect, gradient, underlay, still }) {
+  if (still) return { ...still, url: new URL(still.url, window.location.origin).href };
+  if (gradient) return { ...gradient, url: new URL(gradient.url, window.location.origin).href };
+  const definition = effect && statusEffects.get(effect.id);
+  const art = underlay ? definition.underlay : definition;
   let src;
   if (art) {
     if (effect.staticOnly) src = art.static ?? art.resting;
@@ -59,7 +63,7 @@ function markerImage({ status, effect }) {
     else src = art.resting;
   }
   const url = art ? new URL(src, window.location.origin) : new URL(mapBadgeImageUrl(status));
-  const pixels = art?.pixels ?? BADGE_PIXELS;
+  const pixels = definition?.pixels ?? BADGE_PIXELS;
   return {
     width: pixels,
     height: pixels,
@@ -76,15 +80,29 @@ function markerGrid(image, marker) {
 }
 
 export async function markerItem(marker) {
-  const { name, description } = markerText(marker);
   const id = await deterministicId(marker.token, marker.status.id);
+  if (marker.commands) {
+    return buildPath().id(id).name(marker.tintName ?? 'Poisoned · Tint')
+      .commands(marker.commands).fillRule('evenodd')
+      .fillColor(marker.color ?? TINT_COLOR).fillOpacity(marker.opacity ?? TINT_OPACITY)
+      .strokeColor(marker.stroke?.color ?? '#000000')
+      .strokeOpacity(marker.stroke?.opacity ?? 0).strokeWidth(marker.stroke?.width ?? 0)
+      .position(marker.position).rotation(marker.rotation).scale(marker.scale)
+      .layer('ATTACHMENT').zIndex(marker.zIndex).attachedTo(marker.token)
+      .disableAttachmentBehavior(['LOCKED','COPY'])
+      .visible(marker.visible).locked(true).disableAutoZIndex(true).disableHit(true)
+      .metadata({ [EFFECT_KEY]: true, [MARKER_CONDITION_KEY]: marker.status.id }).build();
+  }
+  const { name, description } = markerText(marker);
   const image = markerImage(marker);
   return buildImage(image, markerGrid(image, marker))
     .id(id)
     .name(name)
     .description(description)
     .position(marker.position)
-    .layer('ATTACHMENT')
+    .rotation(marker.rotation ?? 0)
+    .scale(marker.scale ?? { x: 1, y: 1 })
+    .layer(marker.layer ?? 'ATTACHMENT')
     .zIndex(marker.zIndex)
     .attachedTo(marker.token)
     .disableAttachmentBehavior([...ATTACHMENT_BEHAVIOR])
@@ -98,7 +116,29 @@ export async function markerItem(marker) {
 
 export function markerChanges(item, marker) {
   const changes = {};
+  if (marker.commands) {
+    const fillOpacity = marker.opacity ?? TINT_OPACITY;
+    const style = {fillOpacity};
+    if (marker.stroke) Object.assign(style, {
+      strokeWidth:marker.stroke.width, strokeOpacity:marker.stroke.opacity, strokeColor:marker.stroke.color,
+    });
+    if (Object.keys(style).some(key=>item.style[key]!==style[key])) {
+      changes.style = { ...item.style, ...style };
+    }
+    for (const key of ['rotation','visible','zIndex']) {
+      if (item[key] !== marker[key]) changes[key] = marker[key];
+    }
+    for (const key of ['position','scale']) {
+      if (item[key].x !== marker[key].x || item[key].y !== marker[key].y) changes[key] = marker[key];
+    }
+    if (item.commands !== marker.commands && JSON.stringify(item.commands) !== JSON.stringify(marker.commands)) {
+      changes.commands = marker.commands;
+    }
+    return changes;
+  }
   const { name, description } = markerText(marker);
+  const layer = marker.layer ?? 'ATTACHMENT';
+  if (item.layer !== layer) changes.layer = layer;
   if (item.name !== name) changes.name = name;
   if (item.description !== description) changes.description = description;
   if (item.attachedTo !== marker.token) changes.attachedTo = marker.token;
@@ -118,8 +158,10 @@ export function markerChanges(item, marker) {
   if (item.zIndex !== marker.zIndex) changes.zIndex = marker.zIndex;
   if (item.visible !== marker.visible) changes.visible = marker.visible;
   if (!item.locked) changes.locked = true;
-  if (item.rotation !== 0) changes.rotation = 0;
-  if (item.scale?.x !== 1 || item.scale?.y !== 1) changes.scale = { x: 1, y: 1 };
+  const rotation = marker.rotation ?? 0;
+  const scale = marker.scale ?? { x: 1, y: 1 };
+  if (item.rotation !== rotation) changes.rotation = rotation;
+  if (item.scale?.x !== scale.x || item.scale?.y !== scale.y) changes.scale = scale;
   const hitDisabled = Boolean(marker.effect);
   if (Boolean(item.disableHit) !== hitDisabled) changes.disableHit = hitDisabled;
   if (!item.disableAutoZIndex) changes.disableAutoZIndex = true;

@@ -1,12 +1,27 @@
+import { defaults, watchRoomIcons } from './room-icons.js';
+import { panelSize } from './panel-layout.js';
+import { registerEdits } from './edit-service.js';
 import OBR from '@owlbear-rodeo/sdk';
 import {
-  DETAIL, EFFECT_KEY, MARKER_CONDITION_KEY, MARKER_KEY, ORBIT_KEY, PANEL,
+  DETAIL, EFFECT_KEY, MARKER_CONDITION_KEY, MARKER_KEY, ORBIT_KEY, PANEL, STATUS_KEY,
   PREFS_CHANNEL, PREFS_STORAGE_KEY, QUICK_BUTTON, effectId, extensionIconUrl, namespace,
 } from './constants.js';
 import { detailPlacement, isToken, statusesOf } from './model.js';
 import { effectMarkers, markerChanges, markerItem, tokenMarkers } from './map-markers.js';
 import { readPreferences, sanitizePreferences } from './preferences.js';
-import { statusEffects } from './status-effects.js';
+import { effectiveMode, statusEffects } from './status-effects.js';
+
+import { fearMarkers, FEAR_TINT_IDS } from './fear-tint.js';
+import { tintCache, tintMarker, TINT_ID } from './poison-tint.js';
+import { rimCache, rimMarkers, rimPulse, pulseOpacity, RIM_IDS } from './paralyzed-rim.js';
+
+import { deadPortraitMarker, readDeadPortrait } from './dead-portrait.js';
+
+const portraits = tintCache(renderLocalSoon, readDeadPortrait, {timeoutMs:10000, delays:[500,2000,15000,60000]});
+const tints = tintCache(renderLocalSoon);
+const rims = rimCache(renderLocalSoon);
+const rimClocks = new Map();
+let rimTimer;
 
 const QUICK_SIZE = 32;
 const icon = extensionIconUrl();
@@ -26,6 +41,8 @@ let sceneLoadFailures = 0;
 let tokens = [];
 let itemsRevision = 0;
 let sceneDpi = 150;
+let roomIcons = defaults;
+let iconsReady = false;
 
 // Shared Condition Badges (OBR.scene.items, GM writer only)
 let requestedBadges = false;
@@ -37,6 +54,7 @@ let legacySharedEffects = new Set();
 
 // Local Status Effects (OBR.scene.local, every client)
 let prefs = readPreferences();
+let effectRevision = 0;
 let requestedLocal = false;
 let renderingLocal = false;
 let localRetry;
@@ -53,6 +71,8 @@ let detailOpen = false;
 let quickButton;
 let positioningQuickButton = false;
 let cachedBounds;
+let boundsRevision = 0;
+let idleChecks = 0;
 
 const report = (error) => console.error('Condition Rings', error);
 
@@ -72,14 +92,18 @@ function isSharedBadgeItem(item) {
 }
 
 function isEffectItem(item) {
-  return item?.type === 'IMAGE' && item.layer === 'ATTACHMENT'
+  if (item?.type === 'PATH') {
+    const id = item.metadata?.[MARKER_CONDITION_KEY];
+    return item.metadata?.[EFFECT_KEY] === true && (id === TINT_ID || FEAR_TINT_IDS.has(id) || RIM_IDS.has(id));
+  }
+  return item?.type === 'IMAGE' && (item.layer === 'ATTACHMENT' || item.layer === 'PROP')
     && (item.metadata?.[EFFECT_KEY] === true || item.metadata?.[ORBIT_KEY] === true);
 }
 
 function desiredBadgeMarkers() {
   const desired = new Map();
   for (const token of tokens) {
-    for (const marker of tokenMarkers(token, sceneDpi)) {
+    for (const marker of tokenMarkers(token, sceneDpi, undefined, roomIcons)) {
       desired.set(markerKey(token.id, marker.status.id), marker);
     }
   }
@@ -88,24 +112,122 @@ function desiredBadgeMarkers() {
 
 function desiredLocalEffects() {
   const desired = new Map();
-  if (prefs.effectMode === 'off') return desired;
+  const sources = new Set();
+  const rimSources = new Set();
+  const portraitSources = new Set();
+  const activeClocks = new Set();
+  clearTimeout(rimTimer);
+  const now = performance.now();
+  if (prefs.effectMode === 'off') {
+    tints.retain(sources);
+    rims.retain(rimSources);
+    portraits.retain(portraitSources);
+    rimClocks.clear();
+    return desired;
+  }
   for (const token of tokens) {
     if (!token.visible && playerRole !== 'GM') continue;
-    for (const marker of effectMarkers(
+    const effects = effectMarkers(
       token,
       sceneDpi,
       (id) => intros.has(markerKey(token.id, effectId(id))),
-      prefs.effectMode,
-    )) {
-      desired.set(markerKey(token.id, marker.status.id), marker);
+      prefs.effectMode, undefined, prefs.effectOverrides,
+    );
+    for (const marker of effects) desired.set(markerKey(token.id, marker.status.id), marker);
+    // A supplied still is a complete overlay, without extra VFX layers.
+    const poison = effects.some(m => !m.still && m.effect.id === 'poisoned');
+    const fear = effects.some(m => !m.still && m.effect.id === 'frightened');
+    const paralyzed = effects.find(m => !m.still && m.effect.id === 'paralyzed');
+    const dead = effects.some(m => !m.still && m.effect.id === 'dead');
+    if (!poison && !fear && !paralyzed && !dead) continue;
+    const url = token.image?.url;
+    const readable = url && !token.image.mime?.startsWith('video/');
+    if (dead && readable) {
+      portraitSources.add(url);
+      const portrait = portraits.get(url);
+      if (portrait) {
+        const layer = deadPortraitMarker(token, sceneDpi, portrait);
+        desired.set(markerKey(token.id, layer.status.id), layer);
+      }
+    }
+    if (readable && (poison || fear)) sources.add(url);
+    const commands = readable && (poison || fear) ? tints.get(url) : null;
+    if (paralyzed) {
+      if (readable) rimSources.add(url);
+      let bright = false;
+      if (!paralyzed.effect.staticOnly && token.visible) {
+        activeClocks.add(token.id);
+        const intro = paralyzed.effect.intro;
+        if (rimClocks.get(token.id)?.intro !== intro) rimClocks.set(token.id, {intro,start:now});
+        bright = rimPulse(now-rimClocks.get(token.id).start, intro).bright;
+      }
+      const outline = readable ? rims.get(url) : null;
+      // Reserve the ellipse for video. A pending portrait keeps its lightning.
+      const layers = readable && !outline ? [] : rimMarkers(token, sceneDpi, outline, bright);
+      for (const layer of layers) {
+        desired.set(markerKey(token.id, layer.status.id), layer);
+      }
+    }
+    if (poison && commands) desired.set(markerKey(token.id, TINT_ID), tintMarker(token, sceneDpi, commands));
+    if (fear) {
+      for (const layer of fearMarkers(token, sceneDpi, commands)) {
+        desired.set(markerKey(token.id, layer.status.id), layer);
+      }
     }
   }
+  tints.retain(sources);
+  rims.retain(rimSources);
+  portraits.retain(portraitSources);
+  for (const id of rimClocks.keys()) if (!activeClocks.has(id)) rimClocks.delete(id);
   return desired;
+}
+
+// Update only the inner highlights on each beat. Serialize writes with
+// the normal renderer so removing an effect cannot race an in-flight pulse.
+async function refreshRimPulse(version) {
+  if (!ready || version !== sceneVersion || renderingLocal || localRetry !== undefined) return;
+  renderingLocal = true;
+  try {
+    const now = performance.now();
+    let delay = Infinity;
+    const changes = new Map();
+    const items = [];
+    for (const item of localEffects.values()) {
+      const clock = rimClocks.get(item.attachedTo);
+      const id = item.metadata[MARKER_CONDITION_KEY];
+      if (!clock || !RIM_IDS.has(id)) continue;
+      const pulse = rimPulse(now - clock.start, clock.intro);
+      delay = Math.min(delay, pulse.delay);
+      const opacity = pulseOpacity(id,pulse.bright);
+      if (item.style.strokeOpacity !== opacity) {
+        items.push(item);
+        changes.set(item.id, opacity);
+      }
+    }
+    if (items.length) {
+      await OBR.scene.local.updateItems(items, drafts => {
+        for (const draft of drafts) draft.style.strokeOpacity = changes.get(draft.id);
+      });
+      if (version !== sceneVersion) return;
+      for (const item of items) {
+        const style = {...item.style,strokeOpacity:changes.get(item.id)};
+        localEffects.set(item.id, {...item,style});
+      }
+    }
+    if (Number.isFinite(delay)) {
+      rimTimer = setTimeout(refreshRimPulse, Math.max(8,Math.ceil(delay+now-performance.now())), version);
+    }
+  } catch (error) {
+    retryLocalEffects(version,error);
+  } finally {
+    renderingLocal = false;
+    if (requestedLocal && ready) renderLocalSoon();
+  }
 }
 
 function renderBadgesSoon() {
   requestedBadges = true;
-  if (renderingBadges || badgeRetry !== undefined || !ready || !canWriteMarkers) return;
+  if (!iconsReady || renderingBadges || badgeRetry !== undefined || !ready || !canWriteMarkers) return;
   void renderBadges();
 }
 
@@ -237,10 +359,11 @@ async function renderLocalEffects() {
       requestedLocal = false;
       version = sceneVersion;
       const revision = itemsRevision;
-      const mode = prefs.effectMode;
+      const modeRevision = effectRevision;
       const desired = desiredLocalEffects();
       const startingIntros = [...desired]
-        .filter(([key, { effect }]) => effect?.intro && !intros.get(key)?.timer)
+        // An underlay follows the main marker's clock, never a second timer.
+        .filter(([key, { effect, underlay }]) => effect?.intro && !underlay && !intros.get(key)?.timer)
         .map(([key, { effect }]) => ({ key, entry: intros.get(key), duration: statusEffects.get(effect.id).duration }));
 
       const removed = [];
@@ -264,7 +387,7 @@ async function renderLocalEffects() {
 
       const added = await Promise.all([...desired.values()].map(markerItem));
       if (version !== sceneVersion || !ready) continue;
-      if (revision !== itemsRevision || mode !== prefs.effectMode) {
+      if (revision !== itemsRevision || modeRevision !== effectRevision) {
         requestedLocal = true;
         continue;
       }
@@ -298,8 +421,9 @@ async function renderLocalEffects() {
         }, duration);
       }
       localFailures = 0;
+      if (rimClocks.size) rimTimer = setTimeout(refreshRimPulse, 8, version);
 
-      if (revision !== itemsRevision || mode !== prefs.effectMode) {
+      if (revision !== itemsRevision || modeRevision !== effectRevision) {
         requestedLocal = true;
       }
     }
@@ -311,9 +435,55 @@ async function renderLocalEffects() {
   }
 }
 
+// The SDK can send fresh objects for an unchanged snapshot.
+function sameGeometry(a, b) {
+  return a === b || Boolean(a && b && a.id === b.id
+    && a.position?.x === b.position?.x && a.position?.y === b.position?.y
+    && a.rotation === b.rotation && a.scale?.x === b.scale?.x && a.scale?.y === b.scale?.y
+    && a.image?.width === b.image?.width && a.image?.height === b.image?.height
+    && a.grid?.dpi === b.grid?.dpi && a.grid?.offset?.x === b.grid?.offset?.x
+    && a.grid?.offset?.y === b.grid?.offset?.y);
+}
+
+function sameMarkerInputs(a, b) {
+  return a === b || (sameGeometry(a, b) && a.image?.url === b.image?.url && a.image?.mime === b.image?.mime
+    && a.visible === b.visible && a.zIndex === b.zIndex
+    && JSON.stringify(a.metadata?.[STATUS_KEY]) === JSON.stringify(b.metadata?.[STATUS_KEY]));
+}
+
 function receiveItems(items) {
+  const previous = selectedToken();
+  const nextTokens = [];
+  const badges = new Map();
+  const legacy = new Set();
+  for (const item of items) {
+    if (isToken(item)) nextTokens.push(item);
+    else if (isSharedBadgeItem(item)) badges.set(item.id, item);
+    else if (isEffectItem(item)) legacy.add(item.id);
+  }
+  const tokensChanged = tokens.length !== nextTokens.length || nextTokens.some((t, i) => !sameMarkerInputs(t, tokens[i]));
+  const badgesChanged = badges.size !== badgeMarkers.size || legacy.size !== legacySharedEffects.size
+    || [...badges].some(([id, item]) => badgeMarkers.get(id) !== item
+      && JSON.stringify(badgeMarkers.get(id)) !== JSON.stringify(item))
+    || [...legacy].some(id => !legacySharedEffects.has(id));
+  if (ready && !tokensChanged && !badgesChanged) {
+    tokens = nextTokens;
+    return;
+  }
   itemsRevision++;
-  tokens = items.filter(isToken);
+  tokens = nextTokens;
+  badgeMarkers = badges;
+  legacySharedEffects = legacy;
+  if (!tokensChanged) {
+    renderBadgesSoon();
+    return;
+  }
+  const selected = selectedToken();
+  if (!sameGeometry(selected, previous)) {
+    boundsRevision++;
+    idleChecks = 0;
+    void positionQuickButton();
+  }
 
   const visibleTokens = tokens.filter((token) => token.visible || playerRole === 'GM');
   const currentTokenIds = new Set(visibleTokens.map((token) => token.id));
@@ -325,7 +495,9 @@ function receiveItems(items) {
       if (!statusEffects.get(id)?.intro) continue;
       const key = markerKey(token.id, effectId(id));
       effectKeys.add(key);
-      activeIntroEffects.push({ tokenId: token.id, key });
+      if (effectiveMode(id, prefs.effectMode, prefs.effectOverrides) === 'animated') {
+        activeIntroEffects.push({ tokenId: token.id, key, id });
+      }
     }
   }
 
@@ -338,21 +510,14 @@ function receiveItems(items) {
 
   // Only trigger an intro animation when a status is newly added to an already-present token.
   if (ready && prefs.effectMode === 'animated' && previousEffects && previousTokenIds) {
-    for (const { tokenId, key } of activeIntroEffects) {
+    for (const { tokenId, key, id } of activeIntroEffects) {
       if (previousTokenIds.has(tokenId) && !previousEffects.has(key)) {
-        intros.set(key, {});
+        intros.set(key, { id });
       }
     }
   }
   previousEffects = effectKeys;
   previousTokenIds = currentTokenIds;
-
-  badgeMarkers = new Map();
-  legacySharedEffects = new Set();
-  for (const item of items) {
-    if (isSharedBadgeItem(item)) badgeMarkers.set(item.id, item);
-    else if (isEffectItem(item)) legacySharedEffects.add(item.id);
-  }
 
   renderBadgesSoon();
   renderLocalSoon();
@@ -360,9 +525,16 @@ function receiveItems(items) {
 
 function applyPreferences(next) {
   const clean = sanitizePreferences(next);
-  if (clean.effectMode === prefs.effectMode) return;
+  const changed = clean.effectMode !== prefs.effectMode
+    || JSON.stringify(clean.effectOverrides) !== JSON.stringify(prefs.effectOverrides);
   prefs = clean;
-  if (prefs.effectMode !== 'animated') clearIntros();
+  if (!changed) return;
+  effectRevision++;
+  for (const [key, entry] of intros) {
+    if (effectiveMode(entry.id, prefs.effectMode, prefs.effectOverrides) === 'animated') continue;
+    clearTimeout(entry.timer);
+    intros.delete(key);
+  }
   renderLocalSoon();
 }
 
@@ -386,11 +558,18 @@ async function loadScene(active) {
   ready = false;
   selectedId = undefined;
   cachedBounds = undefined;
+  boundsRevision++;
   void showDetails();
   void positionQuickButton();
   badgeMarkers = new Map();
   legacySharedEffects = new Set();
   localEffects = new Map();
+
+  tints.retain(new Set());
+  rims.retain(new Set());
+  portraits.retain(new Set());
+  clearTimeout(rimTimer);
+  rimClocks.clear();
   tokens = [];
   if (!active) {
     sceneLoadFailures = 0;
@@ -443,11 +622,13 @@ function selectedToken() {
 
 async function quickButtonPosition(token) {
   let bounds;
-  if (cachedBounds?.tokenId === token.id && cachedBounds.revision === itemsRevision) {
+  const revision = boundsRevision;
+  if (cachedBounds?.tokenId === token.id && cachedBounds.revision === revision) {
     bounds = cachedBounds;
   } else {
     const { min, max } = await OBR.scene.items.getItemBounds([token.id]);
-    cachedBounds = { tokenId: token.id, revision: itemsRevision, min, max };
+    if (revision !== boundsRevision || token.id !== selectedId) return;
+    cachedBounds = { tokenId: token.id, revision, min, max };
     bounds = cachedBounds;
   }
 
@@ -476,16 +657,21 @@ async function positionQuickButton() {
   const token = selectedToken();
   if (!token && !quickButton) return;
   const version = sceneVersion;
+  const revision = boundsRevision;
   positioningQuickButton = true;
   try {
     const anchorPosition = token && await quickButtonPosition(token);
-    if (version !== sceneVersion || token?.id !== selectedToken()?.id) return;
+    if (revision !== boundsRevision || version !== sceneVersion || token?.id !== selectedToken()?.id) return;
     if (!anchorPosition) {
       if (quickButton) await OBR.popover.close(QUICK_BUTTON);
       quickButton = undefined;
       return;
     }
-    if (quickButton?.tokenId === token.id && quickButton.left === anchorPosition.left && quickButton.top === anchorPosition.top) return;
+    if (quickButton?.tokenId === token.id && quickButton.left === anchorPosition.left && quickButton.top === anchorPosition.top) {
+      idleChecks++;
+      return;
+    }
+    idleChecks = 0;
 
     const params = new URLSearchParams({ token: token.id });
     await OBR.popover.open({
@@ -505,18 +691,19 @@ async function positionQuickButton() {
     report(error);
   } finally {
     positioningQuickButton = false;
-    if (version !== sceneVersion || token?.id !== selectedToken()?.id) void positionQuickButton();
+    if (revision !== boundsRevision || version !== sceneVersion || token?.id !== selectedToken()?.id) void positionQuickButton();
   }
 }
 
-async function openPanel(tokenId, anchor) {
+async function openPanel(tokenIds, anchor) {
   const version = sceneVersion;
   const [width, height] = await Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight()]);
   if (!ready || version !== sceneVersion || width <= 16 || height <= 16) return;
-  const params = new URLSearchParams({ token: tokenId });
+  const params = new URLSearchParams();
+  for (const id of [tokenIds].flat()) params.append('token', id);
   return OBR.popover.open({
-    id: PANEL, url: `/index.html?${params}`, width: Math.min(412, width - 16),
-    height: Math.min(620, height - 16), marginThreshold: 8, ...anchor,
+    id: PANEL, url: `/index.html?${params}`, ...panelSize(prefs.view, width, height),
+    marginThreshold: 8, ...anchor,
   });
 }
 
@@ -576,6 +763,7 @@ function showSelection(selection) {
   }
   const id = selection?.length === 1 ? selection[0] : undefined;
   if (id === selectedId) return;
+  idleChecks = 0;
   selectedId = id;
   void positionQuickButton();
   // Releasing the badge should leave its details open.
@@ -597,6 +785,25 @@ function updateMarkerWriter() {
 }
 
 async function register() {
+  void watchRoomIcons(OBR.room, layout => {
+    roomIcons = layout;
+    iconsReady = true;
+    renderBadgesSoon();
+  }).catch(error => {
+    report(error);
+    // A missing room snapshot must not disable status badges.
+    iconsReady = true;
+    renderBadgesSoon();
+  });
+  const refreshPreviews = registerEdits((tokenId, conditionId) => {
+    const gms = party.filter(p => p.role === 'GM').map(p => p.connectionId);
+    if (playerRole === 'GM' && connectionId) gms.push(connectionId);
+    const token = tokenId && tokens.find(t => t.id === tokenId && (t.visible || playerRole === 'GM'));
+    const hasBadge = token && [...badgeMarkers.values()].some(item =>
+      item.attachedTo === tokenId && item.metadata[MARKER_CONDITION_KEY] === conditionId);
+    return { ready, version: sceneVersion, self: connectionId, party, leader: gms.sort()[0],
+      token, dpi: sceneDpi, hasBadge, roomIcons, iconsReady };
+  });
   let receivedRole = false;
   let receivedParty = false;
   let receivedReady = false;
@@ -606,12 +813,12 @@ async function register() {
     icons: ['CHARACTER', 'MOUNT'].map((layer) => ({
       icon,
       label: 'Condition Rings',
-      filter: { min: 1, max: 1, every: [{ key: 'layer', value: layer }, { key: 'type', value: 'IMAGE' }] },
+      filter: { min: 1, every: [{ key: 'type', value: 'IMAGE' }], some: [{ key: 'layer', value: layer }] },
     })),
     onClick: (context, elementId) => {
-      const item = context.items.find(isToken);
-      if (!item) return;
-      void openPanel(item.id, { anchorElementId: elementId }).catch(report);
+      const ids = context.items.filter(isToken).map(item => item.id);
+      if (!ids.length) return;
+      void openPanel(ids, { anchorElementId: elementId }).catch(report);
     },
   }).catch(report);
 
@@ -644,9 +851,11 @@ async function register() {
   });
 
   // The SDK only exposes viewport reads, so check while a token is selected and the tab is visible.
-  setInterval(() => {
-    if (!document.hidden) void positionQuickButton();
-  }, 250);
+  function pollViewport() {
+    if (!document.hidden && (selectedId || quickButton)) void positionQuickButton();
+    setTimeout(pollViewport, idleChecks >= 5 ? 650 : 250);
+  }
+  pollViewport();
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) void positionQuickButton();
   });
@@ -654,6 +863,7 @@ async function register() {
   OBR.scene.items.onChange((items) => {
     badgeFailures = 0;
     receiveItems(items);
+    refreshPreviews();
   });
   OBR.player.onChange((player) => {
     receivedRole = true;
@@ -673,10 +883,14 @@ async function register() {
   OBR.scene.onReadyChange((active) => {
     receivedReady = true;
     void loadScene(active);
+    refreshPreviews();
   });
   OBR.scene.grid.onChange((grid) => {
     if (grid.dpi && grid.dpi !== sceneDpi) {
       sceneDpi = grid.dpi;
+      boundsRevision++;
+      idleChecks = 0;
+      void positionQuickButton();
       renderBadgesSoon();
       renderLocalSoon();
     }

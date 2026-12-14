@@ -1,0 +1,134 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { applyEdit, projected, createQueue } from '../src/edits.js';
+import { createOrder } from '../src/edit-order.js';
+import { statusesOf, writeStatus } from '../src/model.js';
+import { readPreferences, writePreferences } from '../src/preferences.js';
+
+function fixture() {
+  const token = { id: 't', metadata: { unrelated: 7 } };
+  writeStatus(token, 'hex', true);
+  writeStatus(token, 'exhaustion', true, 2);
+  return token;
+}
+
+test('Undo preserves later additions and changed exhaustion levels', () => {
+  const token = fixture();
+  const entries = applyEdit(token, { kind: 'clear', key: 'clear1' });
+  applyEdit(token, { kind: 'set', id: 'poisoned', enabled: true, key: 'a' });
+  applyEdit(token, { kind: 'set', id: 'exhaustion', enabled: true, key: 'b' });
+  applyEdit(token, { kind: 'undo', entries, key: 'c', clearKey: 'clear1' });
+  assert.deepEqual(statusesOf(token), [{ id: 'poisoned' }, { id: 'exhaustion', level: 1 }, { id: 'hex' }]);
+  assert.equal(token.metadata.unrelated, 7);
+});
+
+test('Undo skips re-added then removed status, and superseded clear', () => {
+  const token = fixture();
+  const entries = applyEdit(token, { kind: 'clear', key: 'clear1' });
+  for (const enabled of [true, false]) applyEdit(token, { kind: 'set', id: 'hex', enabled, key: String(enabled) });
+  const restore = { kind: 'undo', entries, key: 'u', clearKey: 'clear1' };
+  assert.deepEqual(applyEdit(token, restore), [{ id: 'exhaustion', level: 2 }]);
+  applyEdit(token, { kind: 'clear', key: 'clear2' });
+  assert.deepEqual(applyEdit(token, restore), []);
+  assert.deepEqual(statusesOf(token), []);
+});
+
+test('rapid projections reconcile early item events and roll back failed steps', () => {
+  const token = fixture();
+  const pending = [1, 2, 3].map(key => ({ kind: 'step', id: 'exhaustion', key, tokenId: 't', delta: 1 }));
+  const level = () => statusesOf(projected(token, pending))[1].level;
+  assert.equal(level(), 5);
+  assert.equal(statusesOf(token)[1].level, 2);
+  applyEdit(token, pending[0]);
+  assert.equal(level(), 5);
+  pending.splice(0, 2);
+  assert.equal(level(), 4);
+  token.id = 'other';
+  assert.equal(level(), 3);
+});
+
+test('failed write does not block following requests', async () => {
+  const queue = createQueue();
+  const log = [];
+  const first = queue('t', async () => { await Promise.resolve(); log.push(1); throw new Error('failed'); });
+  const second = queue('t', () => log.push(2));
+  await assert.rejects(first);
+  await second;
+  assert.deepEqual(log, [1, 2]);
+});
+
+test('GM and two clients serialize 90 edits under delayed messages, without forwarding token contents', async () => {
+  const clients = new Map();
+  const token = fixture();
+  let concurrent = 0;
+  const log = [];
+  for (const id of ['gm', 'a', 'b']) {
+    const send = async data => {
+      assert.ok(!('metadata' in data));
+      await new Promise(resolve => setTimeout(resolve, 1));
+      clients.get(data.to).receive({ data, connectionId: id });
+    };
+    clients.set(id, createOrder(send, () => id, () => 'gm'));
+  }
+  const jobs = Array.from({ length: 90 }, (_, i) => {
+    const client = clients.get(['gm', 'a', 'b'][i % 3]);
+    return client.run('lane', String(i), async () => {
+      const snapshot = structuredClone(token);
+      assert.equal(++concurrent, 1);
+      await new Promise(resolve => setTimeout(resolve, 1));
+      const op = i % 3 === 0 ? { kind: 'step', id: 'exhaustion', delta: 1 }
+        : { kind: 'set', id: i % 3 === 1 ? 'poisoned' : 'restrained', enabled: true };
+      applyEdit(snapshot, { ...op, key: String(i) });
+      token.metadata = snapshot.metadata;
+      log.push(i);
+      concurrent--;
+    });
+  });
+  await Promise.all(jobs);
+  assert.equal(new Set(log).size, 90);
+  assert.deepEqual(statusesOf(token).map(s => s.id).sort(), ['exhaustion','hex','poisoned','restrained']);
+  assert.equal(statusesOf(token)[1].level, 6);
+});
+
+test('without GM the originating client can still run through its own queue', async () => {
+  const order = createOrder(() => assert.fail(), () => 'a', () => undefined);
+  assert.equal(await order.run('lane', 'one', () => 7), 7);
+});
+
+test('two players retain the last committed receipt across failures and no-ops without a GM', async () => {
+  const clients = new Map();
+  for (const id of ['a', 'b']) {
+    const send = async data => clients.get(data.to).receive({ data, connectionId: id });
+    clients.set(id, createOrder(send, () => id, () => 'a'));
+  }
+  const a = clients.get('a'), b = clients.get('b');
+  await b.run('token', 'first', () => ({ committed: true }));
+  await assert.rejects(a.run('token', 'second', () => { throw Error('denied'); }));
+  await a.run('token', 'third', previous => {
+    assert.equal(previous, 'first');
+    return { committed: false };
+  });
+  await b.run('token', 'fourth', previous => assert.equal(previous, 'first'));
+  await b.run('other', 'fifth', previous => assert.equal(previous, undefined));
+});
+
+test('same condition uses processed order, repeated enable preserves the current level', () => {
+  const token = fixture();
+  for (const [i, enabled] of [false, true, true, false].entries()) {
+    applyEdit(token, { kind: 'set', id: 'hex', enabled, key: String(i) });
+  }
+  applyEdit(token, { kind: 'set', id: 'exhaustion', enabled: true, key: 'repeat' });
+  assert.deepEqual(statusesOf(token), [{ id: 'exhaustion', level: 2 }]);
+});
+
+test('blocked localStorage property does not interrupt initialization or edits', () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  try {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw Error('blocked'); } });
+    assert.deepEqual(readPreferences().pinned, []);
+    assert.deepEqual(writePreferences({ pinned: ['hex'] }).pinned, ['hex']);
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  }
+});

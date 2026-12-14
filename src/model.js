@@ -1,3 +1,4 @@
+import { defaults as iconDefaults } from './room-icons.js';
 import { byId } from './conditions.js';
 import {
   DETAIL, EFFECT_KEY, MARKER_CONDITION_KEY, MARKER_KEY, ORBIT_KEY, PANEL,
@@ -105,12 +106,20 @@ export function tokenCircle(item, sceneDpi) {
   };
 }
 
-export function ringLayout({ x, y, width, height, size, rotation = 0 }, count) {
-  const step = 2 * Math.PI / Math.max(22, count);
-  const start = -3 * Math.PI / 4;
-  // Visible artwork fits inside 86% of the transparent badge canvas.
-  const fittingRadius = count > 1 ? (size * 0.91) / (2 * Math.sin(step / 2)) : 0;
-  const edgeClearance = size / 2 + size * 0.06;
+export function ringLayout({ x, y, width, height, size, rotation = 0 }, count, layout = iconDefaults) {
+  // Visible art covers 86% of the canvas. Gap and clearance scale with
+  // the badge, while the angle is measured clockwise from twelve o'clock.
+  const chord = size * ((86 + layout.gap) / 100);
+  const edgeClearance = size * (0.5 + layout.distance / 100);
+  // Preserve the original 22-slot radius while adjusting the gap, so
+  // changing only the gap does not nudge the first badge inwards.
+  const originalRadius = layout.size === iconDefaults.size && layout.distance === iconDefaults.distance && count > 1
+    ? size * 0.91 / (2 * Math.sin(Math.PI / 22)) : 0;
+  const diameter = Math.max(Math.min(width, height) + 2 * edgeClearance, 2 * originalRadius);
+  const step = Math.min(2 * Math.PI / Math.max(1, count),
+    2 * Math.asin(Math.min(1, chord / diameter)));
+  const start = (layout.start - 90) * Math.PI / 180;
+  const fittingRadius = count > 1 ? chord / (2 * Math.sin(step / 2)) : 0;
   const radiusX = Math.max(width / 2 + edgeClearance, fittingRadius);
   const radiusY = Math.max(height / 2 + edgeClearance, fittingRadius);
   const cos = Math.cos(rotation);

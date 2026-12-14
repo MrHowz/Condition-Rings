@@ -1,23 +1,25 @@
+import { defaults } from './room-icons.js';
 import { EFFECT_KEY, ORBIT_KEY, effectId } from './constants.js';
 import { statusesOf, tokenCircle, ringLayout } from './model.js';
-import { statusEffects } from './status-effects.js';
+import { effectiveMode, statusEffects, stillImages } from './status-effects.js';
 
 export { EFFECT_KEY, ORBIT_KEY, effectId };
 
-const BADGE_Z_OFFSET = 10;
+const BADGE_Z_OFFSET = 30;
 const SLOT_ORDER = { aura: 0, overlay: 1 };
 
-export function tokenMarkers(token, sceneDpi, resolvedCircle) {
+export function tokenMarkers(token, sceneDpi, resolvedCircle, layout = defaults) {
   const statuses = statusesOf(token);
   if (!statuses.length) return [];
   const circle = resolvedCircle ?? tokenCircle(token, sceneDpi);
   if (!circle.size) return [];
-  const positions = ringLayout(circle, statuses.length);
+  const size = Math.min(circle.width, circle.height) * (layout.size / 100);
+  const positions = ringLayout({ ...circle, size }, statuses.length, layout);
   return statuses.map((status, index) => ({
     status,
     token: token.id,
     position: positions[index],
-    size: circle.size,
+    size,
     sceneDpi,
     // Place condition badges strictly above all aura/overlay status effects.
     zIndex: token.zIndex + BADGE_Z_OFFSET,
@@ -25,10 +27,10 @@ export function tokenMarkers(token, sceneDpi, resolvedCircle) {
   }));
 }
 
-export function effectMarkers(token, sceneDpi, isIntro = () => false, effectMode = 'animated', resolvedCircle) {
+export function effectMarkers(token, sceneDpi, isIntro = () => false, effectMode = 'animated', resolvedCircle, overrides) {
   if (effectMode === 'off') return [];
   const active = statusesOf(token)
-    .filter(({ id }) => statusEffects.has(id))
+    .filter(({ id }) => effectiveMode(id, effectMode, overrides) !== 'off')
     .map((status) => ({ status, art: statusEffects.get(status.id) }));
   if (!active.length) return [];
 
@@ -43,16 +45,16 @@ export function effectMarkers(token, sceneDpi, isIntro = () => false, effectMode
     return a.status.id.localeCompare(b.status.id);
   });
 
-  const staticOnly = effectMode === 'static';
   let auraIndex = 0;
   let overlayIndex = 0;
 
-  return active.map(({ status, art }) => {
+  return active.flatMap(({ status, art }) => {
+    const staticOnly = effectiveMode(status.id, effectMode, overrides) === 'static';
     const isAura = art.slot === 'aura';
     const zOffset = isAura
-      ? 1 + Math.min(auraIndex++, 3)
-      : 5 + Math.min(overlayIndex++, 4);
-    return {
+      ? 1 + Math.min(auraIndex++, 8)
+      : 10 + Math.min(overlayIndex++, 19);
+    const marker = {
       status: { id: effectId(status.id) },
       effect: {
         id: status.id,
@@ -60,20 +62,32 @@ export function effectMarkers(token, sceneDpi, isIntro = () => false, effectMode
         staticOnly,
       },
       token: token.id,
+      layer: art.layer ?? 'ATTACHMENT',
       position: { x: circle.x, y: circle.y },
       size: Math.max(circle.width, circle.height) * (art.scale ?? 1.8),
       sceneDpi,
       zIndex: token.zIndex + zOffset,
       visible: token.visible,
     };
+    const still = staticOnly && stillImages.get(status.id);
+    if (still) {
+      marker.still = still;
+      marker.size = Math.max(circle.width, circle.height) * still.width / still.height;
+      return [marker];
+    }
+    if (!art.underlay) return [marker];
+    return [{
+      ...marker, layer: 'PROP', underlay: true,
+      status: { id: effectId(status.id + '/underlay') },
+    }, marker];
   });
 }
 
-export function sceneMarkers(token, sceneDpi, isIntro = () => false, effectMode = 'animated') {
+export function sceneMarkers(token, sceneDpi, isIntro = () => false, effectMode = 'animated', overrides) {
   const circle = tokenCircle(token, sceneDpi);
   if (!circle.size) return [];
   return [
     ...tokenMarkers(token, sceneDpi, circle),
-    ...effectMarkers(token, sceneDpi, isIntro, effectMode, circle),
+    ...effectMarkers(token, sceneDpi, isIntro, effectMode, circle, overrides),
   ];
 }

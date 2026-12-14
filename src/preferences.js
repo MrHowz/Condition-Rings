@@ -1,3 +1,4 @@
+import { statusEffects } from './status-effects.js';
 import { PREFS_STORAGE_KEY } from './constants.js';
 
 export const EFFECT_MODES = ['animated', 'static', 'off'];
@@ -25,12 +26,18 @@ export function sanitizePreferences(raw, validIds) {
       pinned.push(id);
     }
   }
-  return { effectMode, hideLegacy, pinned };
+  const view = input.view === 'grid' ? 'grid' : 'list';
+  const effectOverrides = {};
+  for (const id of statusEffects.keys()) {
+    const mode = input.effectOverrides?.[id];
+    if (mode === 'off' || mode === 'static') effectOverrides[id] = mode;
+  }
+  return { effectMode, hideLegacy, pinned, view, effectOverrides };
 }
 
-export function readPreferences(validIds, storage = globalThis.localStorage) {
+export function readPreferences(validIds, storage) {
   try {
-    const raw = storage?.getItem(PREFS_STORAGE_KEY);
+    const raw = (storage === undefined ? globalThis.localStorage : storage)?.getItem(PREFS_STORAGE_KEY);
     if (!raw) return sanitizePreferences(null, validIds);
     return sanitizePreferences(JSON.parse(raw), validIds);
   } catch {
@@ -38,10 +45,10 @@ export function readPreferences(validIds, storage = globalThis.localStorage) {
   }
 }
 
-export function writePreferences(prefs, validIds, storage = globalThis.localStorage) {
+export function writePreferences(prefs, validIds, storage) {
   const clean = sanitizePreferences(prefs, validIds);
   try {
-    storage?.setItem(PREFS_STORAGE_KEY, JSON.stringify(clean));
+    (storage === undefined ? globalThis.localStorage : storage)?.setItem(PREFS_STORAGE_KEY, JSON.stringify(clean));
   } catch {
     // Ignore storage quota or iframe restrictions.
   }

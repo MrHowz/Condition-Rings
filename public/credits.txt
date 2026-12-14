@@ -23,4 +23,11 @@ Status visual effects (public/effects/):
 - hexblade-strike.webm, hexblade-orbit.webm, hexblade-orbit-static.png: Custom animated & static green-flame blade VFX created for Condition Rings.
 - restrained-cinch-intro.webm, restrained-cinch-active.png: Custom forged-steel chain VFX created for Condition Rings.
 - heavenly-wings-intro.webm, heavenly-wings-active.webm, heavenly-wings-static.png: Custom golden angel wings VFX created for Condition Rings.
-- poisoned-active.png, frightened-active.png: Static status overlay artwork supplied directly for Condition Rings.
+- poisoned-intro.webm, poisoned-active.webm, poisoned-active.png: Original Venom Mist mist and skull animation for Condition Rings.
+- frightened-intro.webm, frightened-active.webm, frightened-active.png, frightened-shadow.png: Original Terror sweat and tremor animation for Condition Rings.
+- stunned-intro.webm, stunned-active.webm, stunned-static.png: Original Astral Daze impact and orbiting golden lights for Condition Rings.
+- paralyzed-intro.webm, paralyzed-active.webm, paralyzed-static.png: Original Golden Pulse electric shock animation and still for Condition Rings. Visual reference https://youtu.be/AFJ1BAeEiAY
+- invisible-intro.webm, invisible-active.webm, invisible-static.png: Original Moonveil III translucent hooded cloak animation and still for Condition Rings.
+- charmed-intro.webm, charmed-active.webm, charmed-static.png: Original Rose Mist animation and still for Condition Rings.
+- unconscious-intro.webm, unconscious-active.webm, unconscious-static.png: Original Still Breath animation and still with floating ZZZ for Condition Rings.
+- grappled-intro.webm, grappled-active.webm, grappled-static.png: Custom animated and static Spectral Grasp VFX created for Condition Rings.
