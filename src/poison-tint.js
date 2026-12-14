@@ -113,7 +113,7 @@ export function tintCache(refresh, read=readOutline, options){
     clearTimeout(entry.timer);
     if(commands){
       entry.commands=commands;
-      refresh();
+      refresh(url);
     } else if(retry){
       const delay=retry.delays[Math.min(entry.failures++,retry.delays.length-1)];
       entry.timer=setTimeout(()=>schedule(url,entry),delay);

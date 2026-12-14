@@ -6,7 +6,8 @@ import {
   DETAIL, EFFECT_KEY, MARKER_CONDITION_KEY, MARKER_KEY, ORBIT_KEY, PANEL, STATUS_KEY,
   PREFS_CHANNEL, PREFS_STORAGE_KEY, QUICK_BUTTON, effectId, extensionIconUrl, namespace,
 } from './constants.js';
-import { detailPlacement, isToken, statusesOf } from './model.js';
+import { effectPreview } from './effect-preview.js';
+import { canEditToken, detailPlacement, isToken, statusesOf } from './model.js';
 import { effectMarkers, markerChanges, markerItem, tokenMarkers } from './map-markers.js';
 import { readPreferences, sanitizePreferences } from './preferences.js';
 import { effectiveMode, statusEffects } from './status-effects.js';
@@ -17,17 +18,18 @@ import { rimCache, rimMarkers, rimPulse, pulseOpacity, RIM_IDS } from './paralyz
 
 import { deadPortraitMarker, readDeadPortrait } from './dead-portrait.js';
 
-const triggerMediaLocal = () => {
-  if (!tokenMedia.size) return;
-  for (const id of tokenMedia.keys()) dirtyLocalTokens.add(id);
-  renderLocalSoon();
+const triggerMediaLocal = (kind) => (url) => {
+  for (const [id, media] of tokenMedia) {
+    if (media[kind] === url) dirtyLocalTokens.add(id);
+  }
+  if (dirtyLocalTokens.size) renderLocalSoon();
 };
 
-const portraits = tintCache(triggerMediaLocal, readDeadPortrait, {
+const portraits = tintCache(triggerMediaLocal('portrait'), readDeadPortrait, {
   timeoutMs: 10000, delays: [500, 2000, 15000, 60000], maxCompleted: 48, concurrency: 2,
 });
-const tints = tintCache(triggerMediaLocal, undefined, { maxCompleted: 48, concurrency: 2 });
-const rims = rimCache(triggerMediaLocal, undefined, { maxCompleted: 48, concurrency: 2 });
+const tints = tintCache(triggerMediaLocal('tint'), undefined, { maxCompleted: 48, concurrency: 2 });
+const rims = rimCache(triggerMediaLocal('rim'), undefined, { maxCompleted: 48, concurrency: 2 });
 const rimClocks = new Map();
 let rimTimer;
 
@@ -78,8 +80,8 @@ let rimItemIds = new Set();
 let tokenMedia = new Map();
 let dirtyLocalTokens = new Set();
 let allLocalDirty = true;
-let previousEffects;
-let previousTokenIds;
+const previousEffects = new Map();
+const previews = effectPreview(refreshEffects);
 const intros = new Map();
 
 // Detail Popover & Quick Button
@@ -199,6 +201,7 @@ function retainActiveMedia() {
 }
 
 function collectLocalForToken(token, desired, now) {
+  token = previews.token(token);
   if (!token || (!token.visible && playerRole !== 'GM') || prefs.effectMode === 'off') {
     tokenMedia.delete(token?.id);
     if (token?.id) rimClocks.delete(token.id);
@@ -682,7 +685,8 @@ function receiveItems(items) {
     }
   }
 
-  let tokensChanged = false;
+  const changedTokens = new Set();
+  previews.reconcile(nextTokensById, changedTokens);
   let badgesChanged = nextLegacy.size !== legacySharedEffects.size;
   if (!badgesChanged) {
     for (const id of nextLegacy) {
@@ -697,16 +701,14 @@ function receiveItems(items) {
   for (const [id, token] of nextTokensById) {
     const prev = tokensById.get(id);
     if (!prev || !sameMarkerInputs(prev, token)) {
-      tokensChanged = true;
+      changedTokens.add(id);
       dirtyBadgeTokens.add(id);
-      dirtyLocalTokens.add(id);
     }
   }
   for (const id of tokensById.keys()) {
     if (!nextTokensById.has(id)) {
-      tokensChanged = true;
+      changedTokens.add(id);
       dirtyBadgeTokens.add(id);
-      dirtyLocalTokens.add(id);
     }
   }
 
@@ -730,6 +732,7 @@ function receiveItems(items) {
     }
   }
 
+  const tokensChanged = changedTokens.size > 0;
   if (ready && !tokensChanged && !badgesChanged) {
     tokensById = nextTokensById;
     return;
@@ -753,43 +756,35 @@ function receiveItems(items) {
     void positionQuickButton();
   }
 
-  const currentTokenIds = new Set();
-  const activeIntroEffects = [];
-  const effectKeys = new Set();
+  renderBadgesSoon();
+  refreshEffects(changedTokens);
+}
 
-  for (const token of tokensById.values()) {
-    if (!token.visible && playerRole !== 'GM') continue;
-    currentTokenIds.add(token.id);
+// Compare only affected tokens. A preview and its scene echo share one intro.
+function refreshEffects(ids) {
+  for (const tokenId of ids) {
+    dirtyLocalTokens.add(tokenId);
+    const raw = tokensById.get(tokenId);
+    const token = raw && (raw.visible || playerRole === 'GM') ? previews.token(raw) : undefined;
+    const before = previousEffects.get(tokenId);
+    const current = new Set();
     for (const { id } of statusesOf(token)) {
       if (!statusEffects.get(id)?.intro) continue;
-      const key = markerKey(token.id, effectId(id));
-      effectKeys.add(key);
-      if (effectiveMode(id, prefs.effectMode, prefs.effectOverrides) === 'animated') {
-        activeIntroEffects.push({ tokenId: token.id, key, id });
+      current.add(id);
+      if (ready && before && !before.has(id)
+        && effectiveMode(id, prefs.effectMode, prefs.effectOverrides) === 'animated') {
+        intros.set(markerKey(tokenId, effectId(id)), { id });
       }
     }
-  }
-
-  for (const [key, { timer }] of intros) {
-    if (!effectKeys.has(key)) {
-      clearTimeout(timer);
+    for (const id of before ?? []) {
+      if (current.has(id)) continue;
+      const key = markerKey(tokenId, effectId(id));
+      clearTimeout(intros.get(key)?.timer);
       intros.delete(key);
     }
+    if (token) previousEffects.set(tokenId, current);
+    else previousEffects.delete(tokenId);
   }
-
-  // Only trigger an intro animation when a status is newly added to an already-present token.
-  if (ready && prefs.effectMode === 'animated' && previousEffects && previousTokenIds) {
-    for (const { tokenId, key, id } of activeIntroEffects) {
-      if (previousTokenIds.has(tokenId) && !previousEffects.has(key)) {
-        intros.set(key, { id });
-        dirtyLocalTokens.add(tokenId);
-      }
-    }
-  }
-  previousEffects = effectKeys;
-  previousTokenIds = currentTokenIds;
-
-  renderBadgesSoon();
   renderLocalSoon();
 }
 
@@ -829,8 +824,8 @@ async function loadScene(active) {
   localRetry = undefined;
   localFailures = 0;
 
-  previousEffects = undefined;
-  previousTokenIds = undefined;
+  previousEffects.clear();
+  previews.reset();
   clearIntros();
 
   const revision = itemsRevision;
@@ -1108,6 +1103,13 @@ async function register() {
       token, dpi: sceneDpi, hasBadge, roomIcons, iconsReady,
       role: playerRole, permissions: roomPermissions, permissionsReady,
     };
+  }, (ops, results) => {
+    if (!ready || !permissionsReady || prefs.effectMode === 'off') return;
+    const player = { id: OBR.player.id, role: playerRole };
+    const eligible = ops.filter(op =>
+      (op.kind === 'clear' || (op.kind === 'set' && typeof op.enabled === 'boolean' && statusEffects.has(op.id)))
+      && canEditToken(tokensById.get(op.tokenId), player, roomPermissions));
+    previews.begin(eligible, results);
   });
 
   let receivedRole = false;

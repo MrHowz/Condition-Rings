@@ -28,7 +28,6 @@ export function editClient(getToken, setToken, redraw) {
     const op = { ...change, tokenId, key: crypto.randomUUID() };
     const version = generation;
     pending.push(op);
-    redraw();
     let timer;
     try {
       const reply = await new Promise((resolve, reject) => {
@@ -36,6 +35,7 @@ export function editClient(getToken, setToken, redraw) {
         replies.set(op.key, resolve);
         timer = setTimeout(() => reject(new Error('No edit acknowledgement')), 15000);
         OBR.broadcast.sendMessage(EDIT, op, { destination: 'LOCAL' }).catch(reject);
+        redraw();
       });
       if (!reply.ok) throw new Error('Edit rejected');
       return { ...reply, key: op.key };
@@ -60,7 +60,6 @@ export function editClient(getToken, setToken, redraw) {
     const ops = tasks.map(({ change, tokenId }) => ({ ...change, tokenId, key: crypto.randomUUID() }));
     const version = generation;
     pending.push(...ops);
-    redraw();
     let timer;
     try {
       const reply = await new Promise((resolve, reject) => {
@@ -68,6 +67,7 @@ export function editClient(getToken, setToken, redraw) {
         batchReplies.set(batchKey, resolve);
         timer = setTimeout(() => reject(new Error('No batch acknowledgement')), 15000);
         OBR.broadcast.sendMessage(BATCH_EDIT, { batchKey, ops }, { destination: 'LOCAL' }).catch(reject);
+        redraw();
       });
       const byKey = new Map((reply?.results ?? []).map((entry) => [entry.key, entry]));
       return tasks.map((task, idx) => {

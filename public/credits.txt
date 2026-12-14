@@ -30,4 +30,7 @@ Status visual effects (public/effects/):
 - invisible-intro.webm, invisible-active.webm, invisible-static.png: Original Moonveil III translucent hooded cloak animation and still for Condition Rings.
 - charmed-intro.webm, charmed-active.webm, charmed-static.png: Original Rose Mist animation and still for Condition Rings.
 - unconscious-intro.webm, unconscious-active.webm, unconscious-static.png: Original Still Breath animation and still with floating ZZZ for Condition Rings.
-- grappled-intro.webm, grappled-active.webm, grappled-static.png: Custom animated and static Spectral Grasp VFX created for Condition Rings.
+- grappled-intro.webm, grappled-active.webm, grappled-static.png: Original Iron Grip hand animation and still for Condition Rings.
+- concentration-intro.webm, concentration-active.webm, concentration-static.png and concentration-rings-* assets: Original two-layer Convergence effect for Condition Rings.
+- dead-intro.webm, dead-active.webm, dead-static.png: Final Verdict animation for Condition Rings, using skull and stamp artwork supplied by the project owner.
+- Supplied still overlays for Blinded, Charmed, Concentration, Dead, Frightened, Invisible, Poisoned, and Unconscious use artwork provided by the project owner.

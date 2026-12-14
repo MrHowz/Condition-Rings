@@ -36,32 +36,40 @@ async function laneFor(tokenId) {
 }
 
 // With a GM present the existing scene reconciler owns all shared badges.
-async function playerBadges(token, permissions, current, layout) {
+async function playerBadges(tokens, permissions, current, layout) {
   const allow = (action) => permissions.includes('ATTACHMENT_' + action);
   if (!['CREATE', 'UPDATE', 'DELETE'].some(allow)) return;
   const [dpi, items] = await Promise.all([
-    OBR.scene.grid.getDpi(), OBR.scene.items.getItemAttachments([token.id]),
+    OBR.scene.grid.getDpi(), OBR.scene.items.getItemAttachments(tokens.map(t => t.id)),
   ]);
-  const desired = new Map(tokenMarkers(token, dpi, undefined, layout).map((m) => [m.status.id, m]));
+  const desired = new Map(tokens.map(token => [token.id,
+    new Map(tokenMarkers(token, dpi, undefined, layout).map(m => [m.status.id, m]))]));
+  const changes = new Map();
   const remove = [], update = [];
   for (const item of items) {
-    if (item.type !== 'IMAGE' || item.layer !== 'ATTACHMENT' || item.attachedTo !== token.id
+    const markers = desired.get(item.attachedTo);
+    if (item.type !== 'IMAGE' || item.layer !== 'ATTACHMENT' || !markers
       || item.metadata?.[MARKER_KEY] !== true) continue;
     const id = item.metadata[MARKER_CONDITION_KEY];
-    const marker = desired.get(id);
+    const marker = markers.get(id);
     if (!marker) remove.push(item.id);
-    else if (Object.keys(markerChanges(item, marker)).length) update.push(item);
-    desired.delete(id);
+    else if (allow('UPDATE')) {
+      const diff = markerChanges(item, marker);
+      if (Object.keys(diff).length) {
+        update.push(item);
+        changes.set(item.id, diff);
+      }
+    }
+    markers.delete(id);
   }
-  const add = allow('CREATE') ? await Promise.all([...desired.values()].map(markerItem)) : [];
+  const add = allow('CREATE') ? await Promise.all([...desired.values()].flatMap(m => [...m.values()].map(markerItem))) : [];
   if (!current()) return;
   const writes = [];
   if (add.length) writes.push(OBR.scene.items.addItems(add));
   if (remove.length && allow('DELETE')) writes.push(OBR.scene.items.deleteItems(remove));
-  if (update.length && allow('UPDATE')) {
-    const markers = new Map(tokenMarkers(token, dpi, undefined, layout).map((m) => [m.status.id, m]));
+  if (update.length) {
     writes.push(OBR.scene.items.updateItems(update, (drafts) => {
-      for (const item of drafts) Object.assign(item, markerChanges(item, markers.get(item.metadata[MARKER_CONDITION_KEY])));
+      for (const item of drafts) Object.assign(item, changes.get(item.id));
     }));
   }
   await Promise.all(writes);
@@ -92,7 +100,7 @@ function previewBadge(op, context, previews) {
   };
 }
 
-export function registerEdits(context) {
+export function registerEdits(context, previewEffects) {
   const previews = new Map();
   function stopPreview(key) {
     const preview = previews.get(key);
@@ -165,7 +173,7 @@ export function registerEdits(context) {
     }
     if (current() && role === 'PLAYER' && !context().leader && context().iconsReady) {
       const layout = context().roomIcons;
-      try { await playerBadges(next, permissions, () => current() && !context().leader && context().roomIcons === layout, layout); }
+      try { await playerBadges([next], permissions, () => current() && !context().leader && context().roomIcons === layout, layout); }
       catch (error) { console.warn('Badge update deferred until GM returns', error); }
     }
     return { ok: true, affected, committed };
@@ -304,9 +312,8 @@ export function registerEdits(context) {
 
       if (current() && role === 'PLAYER' && !context().leader && context().iconsReady && updatedForPlayerBadges.length) {
         const layout = context().roomIcons;
-        await Promise.all(updatedForPlayerBadges.map((next) =>
-          playerBadges(next, permissions, () => current() && !context().leader && context().roomIcons === layout, layout)
-            .catch((error) => console.warn('Badge update deferred until GM returns', error))));
+        await playerBadges(updatedForPlayerBadges, permissions, () => current() && !context().leader && context().roomIcons === layout, layout)
+          .catch((error) => console.warn('Badge update deferred until GM returns', error));
       }
     };
 
@@ -346,6 +353,7 @@ export function registerEdits(context) {
       }
       const deadline = Date.now() + 13500;
       const task = runSingleOp(op, version, deadline);
+      previewEffects([op], task.then(result => new Map([[op.key, result]])));
       void task.then((result) => {
         if (previews.get(badgeKey)?.op === op && (!result.ok || !result.committed)) stopPreview(badgeKey);
       });
@@ -364,6 +372,7 @@ export function registerEdits(context) {
     if (!recentBatches.has(data.batchKey)) {
       const deadline = Date.now() + 13500;
       const task = runBatchOps(ops, version, deadline);
+      previewEffects(ops, task.then(results => new Map(results.map(result => [result.key, result]))));
       recentBatches.set(data.batchKey, task);
       if (recentBatches.size > 64) recentBatches.delete(recentBatches.keys().next().value);
     }

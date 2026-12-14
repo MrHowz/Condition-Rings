@@ -423,10 +423,12 @@ function highlight(id, scroll = false) {
 }
 
 const catalogRows = new Map();
+let catalogLayout;
 function renderCatalog() {
   const list = document.querySelector('#conditions');
-  catalogImages?.disconnect();
   if (!state.token) {
+    catalogLayout = undefined;
+    catalogImages?.disconnect();
     searchMatches = [];
     highlightedId = undefined;
     list.replaceChildren();
@@ -441,17 +443,25 @@ function renderCatalog() {
   const pinnedMatches = query || ['active', 'pinned'].includes(state.category) ? []
     : matches.filter(c => pinnedSet.has(c.id));
   const grid = state.prefs.view === 'grid';
+  const layout = [state.prefs.view, pinnedMatches.map(c => c.id).join(','), matches.map(c => c.id).join(',')].join('|');
+  const rebuild = layout !== catalogLayout;
+  if (rebuild) catalogImages?.disconnect();
 
   // Retain unchanged rows and their decoded images across rapid edits.
   const sections = [];
   function group(title, entries, shortcuts = false) {
     if (!entries.length) return;
-    const section = document.createElement('section');
-    section.className = 'catalog-group' + (shortcuts || grid ? ' tiles' : '');
-    if (shortcuts) section.classList.add('shortcuts');
-    const heading = document.createElement('h2');
-    heading.textContent = title;
-    if (title) section.append(heading);
+    const section = rebuild && document.createElement('section');
+    if (section) {
+      section.className = 'catalog-group' + (shortcuts || grid ? ' tiles' : '');
+      if (shortcuts) section.classList.add('shortcuts');
+      if (title) {
+        const heading = document.createElement('h2');
+        heading.textContent = title;
+        section.append(heading);
+      }
+      sections.push(section);
+    }
     for (const condition of entries) {
       const id = condition.id;
       const status = active.get(id);
@@ -464,12 +474,19 @@ function renderCatalog() {
         wrapper.innerHTML = grid || shortcuts
           ? tile(condition, status, state.editable, pinned, state.group?.editable.length)
           : catalogRow(condition, status, pinned);
-        row = { key, element: wrapper.firstElementChild };
+        const element = wrapper.firstElementChild;
+        if (!rebuild) {
+          if (catalogImages) {
+            for (const img of row.element.querySelectorAll('img[data-src]')) catalogImages.unobserve(img);
+            for (const img of element.querySelectorAll('img[data-src]')) catalogImages.observe(img);
+          }
+          row.element.replaceWith(element);
+        }
+        row = { key, element };
         catalogRows.set(slot, row);
       }
-      section.append(row.element);
+      if (section) section.append(row.element);
     }
-    sections.push(section);
   }
 
   const emptyText = query
@@ -482,13 +499,14 @@ function renderCatalog() {
   if (matches.length) {
     group('ปักหมุด', pinnedMatches, true);
     group(pinnedMatches.length ? 'รายการสถานะ' : '', matches);
-    list.replaceChildren(...sections);
+    if (rebuild) list.replaceChildren(...sections);
   } else list.innerHTML = `<p class="empty">${escapeHtml(emptyText)}</p>`;
+  catalogLayout = layout;
 
   searchMatches = query ? matches : [];
   const selected = searchMatches.find(c => c.id === highlightedId) ?? searchMatches[0];
   highlight(selected?.id);
-  if (catalogImages) {
+  if (rebuild && catalogImages) {
     for (const image of list.querySelectorAll('img[data-src]')) catalogImages.observe(image);
   }
 }

@@ -81,9 +81,9 @@ export const statusEffects = new Map([
   ['stunned', {
     slot: 'overlay',
     priority: 60,
-    intro: `${root}/stunned-intro.webm?v=drift1-896`,
-    resting: `${root}/stunned-active.webm?v=drift1-896`,
-    static: `${root}/stunned-static.png?v=drift1-896`,
+    intro: `${root}/stunned-intro.webm?v=impact1-896`,
+    resting: `${root}/stunned-active.webm?v=aura1-896`,
+    static: `${root}/stunned-static.png?v=aura1-896`,
     duration: 1400,
     pixels: 896,
     scale: 1024 / 584,
