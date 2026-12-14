@@ -55,12 +55,14 @@ let sceneDpi = 150;
 let personalIcons = defaults;
 let iconRevision = 0;
 
-// Legacy shared item cleanup (OBR.scene.items, GM writer only)
+// Legacy shared item cleanup (OBR.scene.items, GM only)
 let cleaningShared = false;
 let requestedCleanShared = false;
 let sharedCleanRetry;
 let sharedCleanFailures = 0;
 let legacySharedItems = new Set();
+let sharedBadges = new Map();
+let sharedBadgeKeys = new Set();
 
 // Personal Local Badges & Status Effects (OBR.scene.local, every client)
 let prefs = readPreferences();
@@ -191,7 +193,10 @@ function rebuildLocalIndex(items) {
 function collectLocalBadgesForToken(token, desired) {
   if (!token || (!token.visible && playerRole !== 'GM')) return;
   for (const marker of tokenMarkers(token, sceneDpi, undefined, personalIcons)) {
-    desired.set(markerKey(token.id, marker.status.id), marker);
+    const key = markerKey(token.id, marker.status.id);
+    // Avoid overlapping a local badge on top of a legacy shared badge still in the scene.
+    if (sharedBadgeKeys.has(key)) continue;
+    desired.set(key, marker);
   }
 }
 
@@ -399,7 +404,7 @@ function retryCleanShared(version, error) {
   sharedCleanRetry = retry;
 }
 
-// One connected GM removes legacy shared badges/effects from older versions.
+// Connected GMs remove legacy shared badges/effects from older versions.
 async function cleanSharedItems() {
   cleaningShared = true;
   let version = sceneVersion;
@@ -410,7 +415,25 @@ async function cleanSharedItems() {
       const ids = [...legacySharedItems];
       await OBR.scene.items.deleteItems(ids);
       if (version !== sceneVersion || !ready || !canCleanShared) continue;
-      for (const id of ids) legacySharedItems.delete(id);
+      let badgesRemoved = false;
+      for (const id of ids) {
+        legacySharedItems.delete(id);
+        const removedBadge = sharedBadges.get(id);
+        if (removedBadge) {
+          sharedBadges.delete(id);
+          if (removedBadge.attachedTo) dirtyLocalTokens.add(removedBadge.attachedTo);
+          else allLocalDirty = true;
+          badgesRemoved = true;
+        }
+      }
+      if (badgesRemoved) {
+        sharedBadgeKeys = new Set(
+          [...sharedBadges.values()]
+            .filter((item) => item.attachedTo)
+            .map((item) => markerKey(item.attachedTo, item.metadata[MARKER_CONDITION_KEY])),
+        );
+        renderLocalSoon();
+      }
       sharedCleanFailures = 0;
     }
   } catch (error) {
@@ -589,11 +612,19 @@ function receiveItems(items) {
   const previous = selectedToken();
   const nextTokensById = new Map();
   const nextLegacy = new Set();
+  const nextSharedBadges = new Map();
+  const nextSharedBadgeKeys = new Set();
 
   for (const item of items) {
     if (isToken(item)) {
       nextTokensById.set(item.id, item);
-    } else if (isBadgeItem(item) || isEffectItem(item)) {
+    } else if (isBadgeItem(item)) {
+      nextLegacy.add(item.id);
+      nextSharedBadges.set(item.id, item);
+      if (item.attachedTo) {
+        nextSharedBadgeKeys.add(markerKey(item.attachedTo, item.metadata[MARKER_CONDITION_KEY]));
+      }
+    } else if (isEffectItem(item)) {
       nextLegacy.add(item.id);
     }
   }
@@ -607,6 +638,20 @@ function receiveItems(items) {
         legacyChanged = true;
         break;
       }
+    }
+  }
+
+  let sharedKeysChanged = false;
+  for (const key of nextSharedBadgeKeys) {
+    if (!sharedBadgeKeys.has(key)) {
+      sharedKeysChanged = true;
+      dirtyLocalTokens.add(key.slice(0, key.indexOf('/')));
+    }
+  }
+  for (const key of sharedBadgeKeys) {
+    if (!nextSharedBadgeKeys.has(key)) {
+      sharedKeysChanged = true;
+      dirtyLocalTokens.add(key.slice(0, key.indexOf('/')));
     }
   }
 
@@ -624,20 +669,26 @@ function receiveItems(items) {
   }
 
   const tokensChanged = changedTokens.size > 0;
-  if (ready && !tokensChanged && !legacyChanged) {
+  if (ready && !tokensChanged && !legacyChanged && !sharedKeysChanged) {
     tokensById = nextTokensById;
+    sharedBadges = nextSharedBadges;
     return;
   }
 
   itemsRevision++;
   tokensById = nextTokensById;
   legacySharedItems = nextLegacy;
+  sharedBadges = nextSharedBadges;
+  sharedBadgeKeys = nextSharedBadgeKeys;
 
   if (legacyChanged && legacySharedItems.size) {
     cleanSharedSoon();
   }
 
-  if (!tokensChanged) return;
+  if (!tokensChanged) {
+    if (sharedKeysChanged) renderLocalSoon();
+    return;
+  }
 
   const selected = selectedToken();
   if (!sameGeometry(selected, previous)) {
@@ -735,6 +786,8 @@ async function loadScene(active) {
   void showDetails();
   void positionQuickButton();
   legacySharedItems = new Set();
+  sharedBadges = new Map();
+  sharedBadgeKeys = new Set();
   rebuildLocalIndex([]);
   tokenMedia.clear();
   dirtyLocalTokens.clear();
@@ -885,7 +938,7 @@ async function openPanel(tokenIds, anchor) {
 }
 
 function markerDetails(id) {
-  const item = localBadges.get(id);
+  const item = localBadges.get(id) ?? sharedBadges.get(id);
   if (!item || (!item.visible && playerRole !== 'GM') || !item.grid?.dpi) return undefined;
   const token = tokensById.get(item.attachedTo);
   const status = statusesOf(token).find(({ id: statusId }) => statusId === item.metadata[MARKER_CONDITION_KEY]);
