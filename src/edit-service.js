@@ -1,8 +1,7 @@
 import OBR from '@owlbear-rodeo/sdk';
 import { EDIT, RESULT, applyEdit, createQueue } from './edits.js';
 import { createOrder, EditQueueTimeout } from './edit-order.js';
-import { canEditToken, MARKER_KEY, MARKER_CONDITION_KEY } from './model.js';
-import { markerChanges, markerItem, tokenMarkers } from './map-markers.js';
+import { canEditToken } from './model.js';
 
 export const BATCH_EDIT = EDIT + '/batch-op';
 export const BATCH_RESULT = RESULT + '/batch-op';
@@ -35,80 +34,7 @@ async function laneFor(tokenId) {
   return lane;
 }
 
-// With a GM present the existing scene reconciler owns all shared badges.
-async function playerBadges(tokens, permissions, current, layout) {
-  const allow = (action) => permissions.includes('ATTACHMENT_' + action);
-  if (!['CREATE', 'UPDATE', 'DELETE'].some(allow)) return;
-  const [dpi, items] = await Promise.all([
-    OBR.scene.grid.getDpi(), OBR.scene.items.getItemAttachments(tokens.map(t => t.id)),
-  ]);
-  const desired = new Map(tokens.map(token => [token.id,
-    new Map(tokenMarkers(token, dpi, undefined, layout).map(m => [m.status.id, m]))]));
-  const changes = new Map();
-  const remove = [], update = [];
-  for (const item of items) {
-    const markers = desired.get(item.attachedTo);
-    if (item.type !== 'IMAGE' || item.layer !== 'ATTACHMENT' || !markers
-      || item.metadata?.[MARKER_KEY] !== true) continue;
-    const id = item.metadata[MARKER_CONDITION_KEY];
-    const marker = markers.get(id);
-    if (!marker) remove.push(item.id);
-    else if (allow('UPDATE')) {
-      const diff = markerChanges(item, marker);
-      if (Object.keys(diff).length) {
-        update.push(item);
-        changes.set(item.id, diff);
-      }
-    }
-    markers.delete(id);
-  }
-  const add = allow('CREATE') ? await Promise.all([...desired.values()].flatMap(m => [...m.values()].map(markerItem))) : [];
-  if (!current()) return;
-  const writes = [];
-  if (add.length) writes.push(OBR.scene.items.addItems(add));
-  if (remove.length && allow('DELETE')) writes.push(OBR.scene.items.deleteItems(remove));
-  if (update.length) {
-    writes.push(OBR.scene.items.updateItems(update, (drafts) => {
-      for (const item of drafts) Object.assign(item, changes.get(item.id));
-    }));
-  }
-  await Promise.all(writes);
-}
-
-// A temporary, non-interactive badge is visible only to the originating
-// client. It never participates in the shared marker or effect indexes.
-function previewBadge(op, context, previews) {
-  const { token, dpi, version, ready, hasBadge, roomIcons, iconsReady } = context(op.tokenId, op.id);
-  if (!ready || !token || hasBadge || !iconsReady) return;
-  const next = { ...token, metadata: { ...token.metadata } };
-  for (const pending of previews.values()) {
-    if (pending.op.tokenId === op.tokenId) applyEdit(next, pending.op);
-  }
-  if (!applyEdit(next, op).length) return;
-  const marker = tokenMarkers(next, dpi, undefined, roomIcons).find((m) => m.status.id === op.id);
-  if (!marker) return;
-  let stopped = false;
-  const id = crypto.randomUUID();
-  const added = markerItem(marker).then(async (item) => {
-    if (stopped || version !== context().version) return false;
-    await OBR.scene.local.addItems([{ ...item, id, disableHit: true }]);
-    return true;
-  }).catch((error) => { console.warn('Preview unavailable', error); return false; });
-  return async () => {
-    stopped = true;
-    if (await added && version === context().version) await OBR.scene.local.deleteItems([id]);
-  };
-}
-
 export function registerEdits(context, previewEffects) {
-  const previews = new Map();
-  function stopPreview(key) {
-    const preview = previews.get(key);
-    if (!preview) return;
-    previews.delete(key);
-    clearTimeout(preview.timer);
-    void preview.stop().catch(console.warn);
-  }
   const queue = createQueue();
   const recent = new Map();
   const recentBatches = new Map();
@@ -151,22 +77,11 @@ export function registerEdits(context, previewEffects) {
     ).catch(console.warn);
   }
 
-  async function resolveAuth(forceFresh = false) {
-    const snapshot = context();
-    if (!forceFresh && snapshot.permissionsReady && snapshot.role) {
-      return [snapshot.permissions, snapshot.role];
-    }
-    return Promise.all([OBR.room.getPermissions(), OBR.player.getRole()]);
-  }
-
   async function save(op, version, previous) {
     const coordinator = leader();
     const current = () => context().ready && version === context().version && coordinator === leader();
     if (!current()) throw new Error('Scene changed');
-    let [[token], [permissions, role]] = await Promise.all([
-      OBR.scene.items.getItems([op.tokenId]),
-      resolveAuth(false),
-    ]);
+    let [token] = await OBR.scene.items.getItems([op.tokenId]);
     if (previous && token && token.metadata[EDIT] !== previous) {
       for (const delay of [25, 50, 100, 200, 400, 800]) {
         await new Promise((resolve) => setTimeout(resolve, delay));
@@ -175,9 +90,9 @@ export function registerEdits(context, previewEffects) {
         if (token?.metadata[EDIT] === previous) break;
       }
       if (token?.metadata[EDIT] !== previous) throw new Error('Scene has not caught up');
-      [permissions, role] = await resolveAuth(true);
     }
-    if (!current() || !canEditToken(token, { id: OBR.player.id, role }, permissions)) {
+    const { role } = context();
+    if (!current() || !canEditToken(token, { role })) {
       throw new Error('Token unavailable or read only');
     }
     const next = { ...token, metadata: { ...token.metadata } };
@@ -185,11 +100,6 @@ export function registerEdits(context, previewEffects) {
     const committed = next.metadata[EDIT] === op.key && token.metadata[EDIT] !== op.key;
     if (committed) {
       await OBR.scene.items.updateItems([token], ([draft]) => { draft.metadata = next.metadata; });
-    }
-    if (current() && role === 'PLAYER' && !context().leader && context().iconsReady) {
-      const layout = context().roomIcons;
-      try { await playerBadges([next], permissions, () => current() && !context().leader && context().roomIcons === layout, layout); }
-      catch (error) { console.warn('Badge update deferred until GM returns', error); }
     }
     return { ok: true, affected, committed };
   }
@@ -254,10 +164,7 @@ export function registerEdits(context, previewEffects) {
       }
 
       const uniqueIds = [...new Set(sorted.map(({ op }) => op.tokenId))];
-      let [fetched, [permissions, role]] = await Promise.all([
-        OBR.scene.items.getItems(uniqueIds),
-        resolveAuth(false),
-      ]);
+      const fetched = await OBR.scene.items.getItems(uniqueIds);
       const tokenMap = new Map(fetched.map((item) => [item.id, item]));
 
       // Wait briefly only for any token whose preceding remote receipt hasn't replicated yet.
@@ -284,7 +191,6 @@ export function registerEdits(context, previewEffects) {
           });
           if (!pendingIds.length) break;
         }
-        if (current()) [permissions, role] = await resolveAuth(true);
       }
 
       if (!current()) {
@@ -294,13 +200,12 @@ export function registerEdits(context, previewEffects) {
 
       const tokensToWrite = [];
       const nextMetadata = new Map();
-      const updatedForPlayerBadges = [];
-      const playerObj = { id: OBR.player.id, role };
+      const { role } = context();
 
       for (const { op } of sorted) {
         const token = tokenMap.get(op.tokenId);
         const prev = previousByKey.get(op.key);
-        if (!token || (prev && token.metadata[EDIT] !== prev) || !canEditToken(token, playerObj, permissions)) {
+        if (!token || (prev && token.metadata[EDIT] !== prev) || !canEditToken(token, { role })) {
           resultByKey.set(op.key, { ok: false, key: op.key, tokenId: op.tokenId });
           continue;
         }
@@ -310,7 +215,6 @@ export function registerEdits(context, previewEffects) {
         if (committed) {
           tokensToWrite.push(token);
           nextMetadata.set(token.id, next.metadata);
-          updatedForPlayerBadges.push(next);
           tokenMap.set(token.id, next);
         }
         resultByKey.set(op.key, { ok: true, affected, committed, key: op.key, tokenId: op.tokenId });
@@ -334,11 +238,6 @@ export function registerEdits(context, previewEffects) {
         }
       }
 
-      if (current() && role === 'PLAYER' && !context().leader && context().iconsReady && updatedForPlayerBadges.length) {
-        const layout = context().roomIcons;
-        await playerBadges(updatedForPlayerBadges, permissions, () => current() && !context().leader && context().roomIcons === layout, layout)
-          .catch((error) => console.warn('Badge update deferred until GM returns', error));
-      }
     };
 
     const acquireNext = (index) => {
@@ -364,23 +263,11 @@ export function registerEdits(context, previewEffects) {
     const { self, version } = context();
     if (!self || connectionId !== self || typeof op?.key !== 'string' || typeof op.tokenId !== 'string') return;
     if (!recent.has(op.key)) {
-      const badgeKey = op.tokenId + '/' + op.id;
-      if (op.kind === 'clear') {
-        for (const [key, preview] of previews) if (preview.op.tokenId === op.tokenId) stopPreview(key);
-      }
-      if (op.kind === 'set') {
-        stopPreview(badgeKey);
-        if (op.enabled) {
-          const stop = previewBadge(op, context, previews);
-          if (stop) previews.set(badgeKey, { op, stop, timer: setTimeout(() => stopPreview(badgeKey), 3500) });
-        }
-      }
       const deadline = Date.now() + 13500;
       const task = runSingleOp(op, version, deadline);
       previewEffects([op], task.then(result => new Map([[op.key, result]])));
       void task.then((result) => {
         reportTimeout([result], version);
-        if (previews.get(badgeKey)?.op === op && (!result.ok || !result.committed)) stopPreview(badgeKey);
       });
       recent.set(op.key, task);
       if (recent.size > 128) recent.delete(recent.keys().next().value);
@@ -406,10 +293,4 @@ export function registerEdits(context, previewEffects) {
       OBR.broadcast.sendMessage(BATCH_RESULT, { batchKey: data.batchKey, results }, { destination: 'LOCAL' })).catch(console.warn);
   });
 
-  return () => {
-    for (const [key, { op }] of previews) {
-      const { ready, hasBadge, token } = context(op.tokenId, op.id);
-      if (!ready || !token || hasBadge) stopPreview(key);
-    }
-  };
 }

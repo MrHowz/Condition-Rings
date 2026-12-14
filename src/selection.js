@@ -1,8 +1,8 @@
 import { canEditToken, isToken, statusesOf } from './model.js';
 
-export function summarize(tokens, selected, player, permissions) {
+export function summarize(tokens, selected, player) {
   const visible = tokens.filter(t => isToken(t) && (t.visible || player?.role === 'GM'));
-  const editable = visible.filter(t => canEditToken(t, player, permissions));
+  const editable = visible.filter(t => canEditToken(t, player));
   // When everything is read-only, still allow inspection of visible statuses.
   const scope = editable.length ? editable : visible;
   const counts = new Map();
@@ -26,7 +26,7 @@ export function summarize(tokens, selected, player, permissions) {
     statuses, total, affected, min, max, levels };
 }
 
-// Plan only the required transitions. A fresh permission check and the final
+// Plan only the required transitions. A fresh visibility check and the final
 // delta computation happen in the background on each token's own queue.
 export function planBatch(group, change) {
   const tasks = [];

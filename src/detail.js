@@ -24,7 +24,6 @@ const statusEl = detail.querySelector('#detail-status');
 let previousCard;
 let latestToken;
 let player;
-let permissions = [];
 let loaded = !OBR.isAvailable;
 let loadError = false;
 const edits = editClient(() => latestToken, token => { latestToken = token; }, () => render());
@@ -65,7 +64,7 @@ function render(token = edits.preview()) {
   const visible = token?.visible || player?.role === 'GM';
   const status = visible && isToken(token) && condition
     && statusesOf(token).find(({ id }) => id === condition.id);
-  const editable = Boolean(status && canEditToken(token, player, permissions));
+  const editable = Boolean(status && canEditToken(token, player));
 
   let nextContent;
   if (!status) {
@@ -95,7 +94,7 @@ function render(token = edits.preview()) {
 }
 
 async function applyQuickAction(delta) {
-  if (!OBR.isAvailable || !condition || !canEditToken(latestToken, player, permissions)) return;
+  if (!OBR.isAvailable || !condition || !canEditToken(latestToken, player)) return;
   setStatusMessage('');
   try {
     await edits.submit(delta ? { kind: 'step', id: condition.id, delta }
@@ -103,7 +102,7 @@ async function applyQuickAction(delta) {
     if (!delta) await OBR.popover.close(DETAIL);
   } catch (error) {
     console.error('Condition Rings', error);
-    setStatusMessage('บันทึกไม่สำเร็จ ตรวจสอบสิทธิ์แล้วลองอีกครั้ง', { error: true });
+    setStatusMessage('บันทึกสถานะไม่ได้ กรุณาลองอีกครั้ง', { error: true });
   }
 }
 
@@ -160,16 +159,10 @@ if (OBR.isAvailable) {
 
     let updated = false;
     let roleLoaded = false;
-    let permissionsLoaded = false;
 
     OBR.player.onChange((currentPlayer) => {
       roleLoaded = true;
       player = currentPlayer;
-      render();
-    });
-    OBR.room.onPermissionsChange((currentPermissions) => {
-      permissionsLoaded = true;
-      permissions = currentPermissions;
       render();
     });
     OBR.scene.onReadyChange((ready) => {
@@ -193,11 +186,9 @@ if (OBR.isAvailable) {
 
     Promise.all([
       OBR.player.getRole(),
-      OBR.room.getPermissions(),
       OBR.scene.items.getItems([tokenId]),
-    ]).then(([role, initialPermissions, [item]]) => {
+    ]).then(([role, [item]]) => {
       if (!roleLoaded) player = { id: OBR.player.id, role };
-      if (!permissionsLoaded) permissions = initialPermissions;
       if (!updated) latestToken = item;
       loadError = false;
       loaded = true;

@@ -39,24 +39,18 @@ test('isToken accepts only IMAGE items on CHARACTER or MOUNT layers', () => {
   assert.equal(isToken(null), false);
 });
 
-test('canEditToken enforces GM, visibility, layer permissions, owner-only, and array guards', () => {
-  const gm = { id: 'gm-1', role: 'GM' };
-  const owner = { id: 'player-1', role: 'PLAYER' };
-  const other = { id: 'player-2', role: 'PLAYER' };
-
-  assert.equal(canEditToken(baseToken({ visible: false }), gm, []), true);
-  assert.equal(canEditToken(baseToken({ visible: false }), owner, ['CHARACTER_UPDATE']), false);
-  assert.equal(canEditToken(baseToken(), owner, []), false);
-  assert.equal(canEditToken(baseToken(), owner, null), false);
-  assert.equal(canEditToken(baseToken(), owner, 'CHARACTER_UPDATE'), false);
-  assert.equal(canEditToken(baseToken(), owner, ['CHARACTER_UPDATE']), true);
-  assert.equal(canEditToken(baseToken(), other, ['CHARACTER_UPDATE']), true);
-  assert.equal(canEditToken(baseToken(), other, ['CHARACTER_UPDATE', 'CHARACTER_OWNER_ONLY']), false);
-  assert.equal(canEditToken(baseToken(), owner, ['CHARACTER_UPDATE', 'CHARACTER_OWNER_ONLY']), true);
-  assert.equal(
-    canEditToken(baseToken({ layer: 'MOUNT' }), other, ['MOUNT_UPDATE', 'CHARACTER_OWNER_ONLY']),
-    true,
-  );
+test('GM and players can manage visible status metadata regardless of ownership', () => {
+  for (const role of ['GM', 'PLAYER']) {
+    for (const layer of ['CHARACTER', 'MOUNT']) {
+      for (const id of ['player-1', 'player-2']) {
+        assert.equal(canEditToken(baseToken({ layer }), { id, role }), true);
+      }
+    }
+    assert.equal(canEditToken(baseToken({ visible: false }), { role }), role === 'GM');
+    assert.equal(canEditToken(baseToken({ layer: 'MAP' }), { role }), false);
+    assert.equal(canEditToken(undefined, { role }), false);
+  }
+  assert.equal(canEditToken(baseToken(), undefined), false);
 });
 
 test('statusesOf, writeStatus, restoreStatuses, and clearStatuses manage metadata cleanly', () => {

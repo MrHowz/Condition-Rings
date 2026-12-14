@@ -14,12 +14,10 @@ export function isToken(item) {
   return item?.type === 'IMAGE' && ['CHARACTER', 'MOUNT'].includes(item.layer);
 }
 
-export function canEditToken(token, player, permissions) {
-  if (!isToken(token) || !Array.isArray(permissions)) return false;
-  if (player?.role === 'GM') return true;
-  if (player?.role !== 'PLAYER' || !token.visible || !permissions.includes(`${token.layer}_UPDATE`)) return false;
-  return token.layer !== 'CHARACTER' || !permissions.includes('CHARACTER_OWNER_ONLY')
-    || token.createdUserId === player.id;
+// The extension edits its own status metadata. Owlbear validates each write
+// under the originating account. Never expose a GM's hidden token to players.
+export function canEditToken(token, player) {
+  return isToken(token) && (player?.role === 'GM' || (player?.role === 'PLAYER' && Boolean(token.visible)));
 }
 
 export function statusesOf(item) {

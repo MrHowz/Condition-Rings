@@ -1,4 +1,4 @@
-import { defaults, watchRoomIcons } from './room-icons.js';
+import { ICON_CHANNEL, defaults, iconKey, iconSettings, readIcons, sameLayout } from './room-icons.js';
 import { panelSize } from './panel-layout.js';
 import { registerEdits } from './edit-service.js';
 import OBR from '@owlbear-rodeo/sdk';
@@ -42,10 +42,8 @@ let ready = false;
 let selectedId;
 let latestSelection;
 let selectionRevision = 0;
-let canWriteMarkers = false;
+let canCleanShared = false;
 let playerRole;
-let roomPermissions = [];
-let permissionsReady = false;
 let connectionId;
 let party = [];
 let sceneVersion = 0;
@@ -55,27 +53,25 @@ let sceneLoadFailures = 0;
 let tokensById = new Map();
 let itemsRevision = 0;
 let sceneDpi = 150;
-let roomIcons = defaults;
-let iconsReady = false;
+let personalIcons = defaults;
+let iconRevision = 0;
 
-// Shared Condition Badges (OBR.scene.items, GM writer only)
-let requestedBadges = false;
-let renderingBadges = false;
-let badgeRetry;
-let badgeFailures = 0;
-let badgeMarkers = new Map();
-let badgesByToken = new Map();
-let dirtyBadgeTokens = new Set();
-let allBadgesDirty = true;
-let legacySharedEffects = new Set();
+// Legacy shared item cleanup (OBR.scene.items, GM writer only)
+let cleaningShared = false;
+let requestedCleanShared = false;
+let sharedCleanRetry;
+let sharedCleanFailures = 0;
+let legacySharedItems = new Set();
 
-// Local Status Effects (OBR.scene.local, every client)
+// Personal Local Badges & Status Effects (OBR.scene.local, every client)
 let prefs = readPreferences();
 let effectRevision = 0;
 let requestedLocal = false;
 let renderingLocal = false;
 let localRetry;
 let localFailures = 0;
+let localBadges = new Map();
+let localBadgesByToken = new Map();
 let localEffects = new Map();
 let localEffectsByToken = new Map();
 let rimItemIds = new Set();
@@ -107,7 +103,7 @@ function clearIntros() {
   intros.clear();
 }
 
-function isSharedBadgeItem(item) {
+function isBadgeItem(item) {
   return item?.type === 'IMAGE' && item.layer === 'ATTACHMENT'
     && item.metadata?.[MARKER_KEY] === true
     && typeof item.metadata?.[MARKER_CONDITION_KEY] === 'string';
@@ -122,26 +118,26 @@ function isEffectItem(item) {
     && (item.metadata?.[EFFECT_KEY] === true || item.metadata?.[ORBIT_KEY] === true);
 }
 
-function indexBadge(item) {
-  badgeMarkers.set(item.id, item);
+function indexLocalBadge(item) {
+  localBadges.set(item.id, item);
   if (!item.attachedTo) return;
-  let bucket = badgesByToken.get(item.attachedTo);
+  let bucket = localBadgesByToken.get(item.attachedTo);
   if (!bucket) {
     bucket = new Map();
-    badgesByToken.set(item.attachedTo, bucket);
+    localBadgesByToken.set(item.attachedTo, bucket);
   }
   bucket.set(item.id, item);
 }
 
-function unindexBadge(id) {
-  const item = badgeMarkers.get(id);
+function unindexLocalBadge(id) {
+  const item = localBadges.get(id);
   if (!item) return;
-  badgeMarkers.delete(id);
+  localBadges.delete(id);
   if (!item.attachedTo) return;
-  const bucket = badgesByToken.get(item.attachedTo);
+  const bucket = localBadgesByToken.get(item.attachedTo);
   if (!bucket) return;
   bucket.delete(id);
-  if (!bucket.size) badgesByToken.delete(item.attachedTo);
+  if (!bucket.size) localBadgesByToken.delete(item.attachedTo);
 }
 
 function indexLocalEffect(item) {
@@ -170,22 +166,34 @@ function unindexLocalEffect(id) {
   if (!bucket.size) localEffectsByToken.delete(item.attachedTo);
 }
 
+function indexLocalItem(item) {
+  if (isBadgeItem(item)) indexLocalBadge(item);
+  else if (isEffectItem(item)) indexLocalEffect(item);
+}
+
+function unindexLocalItem(id) {
+  if (localBadges.has(id)) unindexLocalBadge(id);
+  if (localEffects.has(id)) unindexLocalEffect(id);
+}
+
+function getLocalItem(id) {
+  return localBadges.get(id) ?? localEffects.get(id);
+}
+
 function rebuildLocalIndex(items) {
+  localBadges = new Map();
+  localBadgesByToken = new Map();
   localEffects = new Map();
   localEffectsByToken = new Map();
   rimItemIds = new Set();
-  for (const item of items) indexLocalEffect(item);
+  for (const item of items) indexLocalItem(item);
 }
 
-function desiredBadgeMarkersFor(tokenIds) {
-  const desired = new Map();
-  const list = tokenIds ? [...tokenIds].map((id) => tokensById.get(id)).filter(Boolean) : tokensById.values();
-  for (const token of list) {
-    for (const marker of tokenMarkers(token, sceneDpi, undefined, roomIcons)) {
-      desired.set(markerKey(token.id, marker.status.id), marker);
-    }
+function collectLocalBadgesForToken(token, desired) {
+  if (!token || (!token.visible && playerRole !== 'GM')) return;
+  for (const marker of tokenMarkers(token, sceneDpi, undefined, personalIcons)) {
+    desired.set(markerKey(token.id, marker.status.id), marker);
   }
-  return desired;
 }
 
 function retainActiveMedia() {
@@ -276,7 +284,7 @@ function collectLocalForToken(token, desired, now) {
   }
 }
 
-function desiredLocalEffectsFor(tokenIds) {
+function desiredLocalItemsFor(tokenIds) {
   const desired = new Map();
   clearTimeout(rimTimer);
   const now = performance.now();
@@ -284,18 +292,19 @@ function desiredLocalEffectsFor(tokenIds) {
   if (prefs.effectMode === 'off') {
     tokenMedia.clear();
     rimClocks.clear();
-    retainActiveMedia();
-    return desired;
   }
 
   if (!tokenIds) {
-    tokenMedia.clear();
+    if (prefs.effectMode !== 'off') tokenMedia.clear();
     const seen = new Set();
     for (const token of tokensById.values()) {
       seen.add(token.id);
-      collectLocalForToken(token, desired, now);
+      collectLocalBadgesForToken(token, desired);
+      if (prefs.effectMode !== 'off') collectLocalForToken(token, desired, now);
     }
-    for (const id of rimClocks.keys()) if (!seen.has(id)) rimClocks.delete(id);
+    if (prefs.effectMode !== 'off') {
+      for (const id of rimClocks.keys()) if (!seen.has(id)) rimClocks.delete(id);
+    }
   } else {
     for (const id of tokenIds) {
       const token = tokensById.get(id);
@@ -304,7 +313,8 @@ function desiredLocalEffectsFor(tokenIds) {
         rimClocks.delete(id);
         continue;
       }
-      collectLocalForToken(token, desired, now);
+      collectLocalBadgesForToken(token, desired);
+      if (prefs.effectMode !== 'off') collectLocalForToken(token, desired, now);
     }
   }
 
@@ -363,122 +373,52 @@ async function refreshRimPulse(version) {
   }
 }
 
-function renderBadgesSoon() {
-  requestedBadges = true;
-  if (!iconsReady || renderingBadges || badgeRetry !== undefined || !ready || !canWriteMarkers) return;
-  void renderBadges();
+function cleanSharedSoon() {
+  requestedCleanShared = true;
+  if (cleaningShared || sharedCleanRetry !== undefined || !ready || !canCleanShared || !legacySharedItems.size) return;
+  void cleanSharedItems();
 }
 
-function retryBadges(version, error) {
+function retryCleanShared(version, error) {
   report(error);
-  allBadgesDirty = true;
-  if (version !== sceneVersion || !ready || !canWriteMarkers || badgeFailures >= 3) return;
-  const delay = 250 * 2 ** badgeFailures++;
+  if (version !== sceneVersion || !ready || !canCleanShared || sharedCleanFailures >= 3) return;
+  const delay = 250 * 2 ** sharedCleanFailures++;
   const retry = setTimeout(async () => {
     const revision = itemsRevision;
     try {
       const items = await OBR.scene.items.getItems();
-      if (badgeRetry !== retry || version !== sceneVersion || !ready || !canWriteMarkers) return;
-      badgeRetry = undefined;
+      if (sharedCleanRetry !== retry || version !== sceneVersion || !ready || !canCleanShared) return;
+      sharedCleanRetry = undefined;
       if (revision === itemsRevision) receiveItems(items);
-      // An unchanged snapshot returns early in receiveItems, but the failed
-      // write still needs a new reconciliation.
-      if (allBadgesDirty) renderBadgesSoon();
+      if (legacySharedItems.size) cleanSharedSoon();
     } catch (err) {
-      if (badgeRetry !== retry || version !== sceneVersion || !ready || !canWriteMarkers) return;
-      badgeRetry = undefined;
-      retryBadges(version, err);
+      if (sharedCleanRetry !== retry || version !== sceneVersion || !ready || !canCleanShared) return;
+      sharedCleanRetry = undefined;
+      retryCleanShared(version, err);
     }
   }, delay);
-  badgeRetry = retry;
+  sharedCleanRetry = retry;
 }
 
-async function renderBadges() {
-  renderingBadges = true;
+// One connected GM removes legacy shared badges/effects from older versions.
+async function cleanSharedItems() {
+  cleaningShared = true;
   let version = sceneVersion;
   try {
-    while (requestedBadges && ready && canWriteMarkers) {
-      requestedBadges = false;
+    while (requestedCleanShared && ready && canCleanShared && legacySharedItems.size) {
+      requestedCleanShared = false;
       version = sceneVersion;
-      const revision = itemsRevision;
-      const fullScan = allBadgesDirty;
-      const scope = fullScan ? null : new Set(dirtyBadgeTokens);
-      allBadgesDirty = false;
-      dirtyBadgeTokens.clear();
-
-      const desired = desiredBadgeMarkersFor(scope);
-      const removed = [...legacySharedEffects];
-      const updates = new Map();
-      const changedItems = [];
-
-      const existingItems = fullScan
-        ? [...badgeMarkers.values()]
-        : [...scope].flatMap((id) => [...(badgesByToken.get(id)?.values() ?? [])]);
-      existingItems.sort((a, b) => a.id.localeCompare(b.id));
-
-      for (const item of existingItems) {
-        const key = markerKey(item.attachedTo, item.metadata[MARKER_CONDITION_KEY]);
-        const next = desired.get(key);
-        if (!next) {
-          removed.push(item.id);
-          continue;
-        }
-        desired.delete(key);
-        const changes = markerChanges(item, next);
-        if (Object.keys(changes).length) {
-          changedItems.push(item);
-          updates.set(item.id, changes);
-        }
-      }
-
-      const added = await Promise.all([...desired.values()].map(markerItem));
-      if (version !== sceneVersion || !ready || !canWriteMarkers) continue;
-      if (revision !== itemsRevision) {
-        if (fullScan) allBadgesDirty = true;
-        else for (const id of scope) dirtyBadgeTokens.add(id);
-        requestedBadges = true;
-        continue;
-      }
-
-      const writes = [];
-      if (removed.length) writes.push(OBR.scene.items.deleteItems(removed));
-      if (added.length) writes.push(OBR.scene.items.addItems(added));
-      if (changedItems.length) {
-        writes.push(OBR.scene.items.updateItems(changedItems, (drafts) => {
-          for (const draft of drafts) Object.assign(draft, updates.get(draft.id));
-        }));
-      }
-      if (writes.length) {
-        const results = await Promise.allSettled(writes);
-        const failure = results.find((result) => result.status === 'rejected');
-        if (failure) throw failure.reason;
-      }
-      if (version !== sceneVersion || !ready || !canWriteMarkers) continue;
-      if (revision !== itemsRevision) {
-        if (fullScan) allBadgesDirty = true;
-        else for (const id of scope) dirtyBadgeTokens.add(id);
-        requestedBadges = true;
-        continue;
-      }
-      for (const id of removed) {
-        unindexBadge(id);
-        legacySharedEffects.delete(id);
-      }
-      for (const [id, changes] of updates) {
-        const prev = badgeMarkers.get(id);
-        if (prev) {
-          unindexBadge(id);
-          indexBadge({ ...prev, ...changes });
-        }
-      }
-      for (const item of added) indexBadge(item);
-      badgeFailures = 0;
+      const ids = [...legacySharedItems];
+      await OBR.scene.items.deleteItems(ids);
+      if (version !== sceneVersion || !ready || !canCleanShared) continue;
+      for (const id of ids) legacySharedItems.delete(id);
+      sharedCleanFailures = 0;
     }
   } catch (error) {
-    retryBadges(version, error);
+    retryCleanShared(version, error);
   } finally {
-    renderingBadges = false;
-    if (requestedBadges && ready && canWriteMarkers) renderBadgesSoon();
+    cleaningShared = false;
+    if (requestedCleanShared && ready && canCleanShared && legacySharedItems.size) cleanSharedSoon();
   }
 }
 
@@ -498,7 +438,8 @@ function retryLocalEffects(version, error) {
       const local = await OBR.scene.local.getItems();
       if (localRetry !== retry || version !== sceneVersion || !ready) return;
       localRetry = undefined;
-      rebuildLocalIndex(local.filter((item) => isEffectItem(item) && typeof item.metadata?.[MARKER_CONDITION_KEY] === 'string'));
+      rebuildLocalIndex(local.filter((item) => (isBadgeItem(item) || isEffectItem(item))
+        && typeof item.metadata?.[MARKER_CONDITION_KEY] === 'string'));
       allLocalDirty = true;
       renderLocalSoon();
     } catch (err) {
@@ -518,12 +459,13 @@ async function renderLocalEffects() {
       requestedLocal = false;
       version = sceneVersion;
       const modeRevision = effectRevision;
+      const layoutRevision = iconRevision;
       const fullScan = allLocalDirty;
       const scope = fullScan ? null : new Set(dirtyLocalTokens);
       allLocalDirty = false;
       dirtyLocalTokens.clear();
 
-      const desired = desiredLocalEffectsFor(scope);
+      const desired = desiredLocalItemsFor(scope);
       const startingIntros = [...desired]
         // An underlay follows the main marker's clock, never a second timer.
         .filter(([key, { effect, underlay }]) => effect?.intro && !underlay && !intros.get(key)?.timer)
@@ -534,8 +476,11 @@ async function renderLocalEffects() {
       const changedItems = [];
 
       const existingItems = fullScan
-        ? [...localEffects.values()]
-        : [...scope].flatMap((id) => [...(localEffectsByToken.get(id)?.values() ?? [])]);
+        ? [...localBadges.values(), ...localEffects.values()]
+        : [...scope].flatMap((id) => [
+          ...(localBadgesByToken.get(id)?.values() ?? []),
+          ...(localEffectsByToken.get(id)?.values() ?? []),
+        ]);
       existingItems.sort((a, b) => a.id.localeCompare(b.id));
 
       for (const item of existingItems) {
@@ -556,8 +501,8 @@ async function renderLocalEffects() {
       const added = await Promise.all([...desired.values()].map(markerItem));
       if (version !== sceneVersion || !ready) continue;
       // Only a change to this scope invalidates pending local marker builds.
-      // Shared badge echoes and movement elsewhere must not starve the effect.
-      if (modeRevision !== effectRevision || allLocalDirty ||
+      // Movement elsewhere must not starve active badge or effect writes.
+      if (modeRevision !== effectRevision || layoutRevision !== iconRevision || allLocalDirty ||
           (dirtyLocalTokens.size && (fullScan || [...scope].some(id => dirtyLocalTokens.has(id))))) {
         if (fullScan) allLocalDirty = true;
         else for (const id of scope) dirtyLocalTokens.add(id);
@@ -580,15 +525,15 @@ async function renderLocalEffects() {
       }
       if (version !== sceneVersion || !ready) continue;
 
-      for (const id of removed) unindexLocalEffect(id);
+      for (const id of removed) unindexLocalItem(id);
       for (const [id, changes] of updates) {
-        const prev = localEffects.get(id);
+        const prev = getLocalItem(id);
         if (prev) {
-          unindexLocalEffect(id);
-          indexLocalEffect({ ...prev, ...changes });
+          unindexLocalItem(id);
+          indexLocalItem({ ...prev, ...changes });
         }
       }
-      for (const item of added) indexLocalEffect(item);
+      for (const item of added) indexLocalItem(item);
 
       for (const { key, entry, duration } of startingIntros) {
         if (intros.get(key) !== entry) continue;
@@ -641,64 +586,26 @@ function sameMarkerInputs(a, b) {
     && sameRawStatuses(a.metadata?.[STATUS_KEY], b.metadata?.[STATUS_KEY]));
 }
 
-function sameBehavior(a, b) {
-  if (a === b) return true;
-  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
-
-function sameBadgeSnapshot(a, b) {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return a.id === b.id && a.attachedTo === b.attachedTo && a.layer === b.layer
-    && a.name === b.name && a.description === b.description
-    && a.visible === b.visible && a.locked === b.locked && a.zIndex === b.zIndex
-    && a.rotation === b.rotation
-    && Boolean(a.disableHit) === Boolean(b.disableHit)
-    && Boolean(a.disableAutoZIndex) === Boolean(b.disableAutoZIndex)
-    && a.position?.x === b.position?.x && a.position?.y === b.position?.y
-    && a.scale?.x === b.scale?.x && a.scale?.y === b.scale?.y
-    && a.image?.url === b.image?.url && a.image?.mime === b.image?.mime
-    && a.image?.width === b.image?.width && a.image?.height === b.image?.height
-    && a.grid?.dpi === b.grid?.dpi && a.grid?.offset?.x === b.grid?.offset?.x
-    && a.grid?.offset?.y === b.grid?.offset?.y
-    && a.metadata?.[MARKER_CONDITION_KEY] === b.metadata?.[MARKER_CONDITION_KEY]
-    && sameBehavior(a.disableAttachmentBehavior, b.disableAttachmentBehavior);
-}
-
 function receiveItems(items) {
   const previous = selectedToken();
   const nextTokensById = new Map();
-  const nextBadges = new Map();
-  const nextBadgesByToken = new Map();
   const nextLegacy = new Set();
 
   for (const item of items) {
     if (isToken(item)) {
       nextTokensById.set(item.id, item);
-    } else if (isSharedBadgeItem(item)) {
-      nextBadges.set(item.id, item);
-      if (item.attachedTo) {
-        let bucket = nextBadgesByToken.get(item.attachedTo);
-        if (!bucket) {
-          bucket = new Map();
-          nextBadgesByToken.set(item.attachedTo, bucket);
-        }
-        bucket.set(item.id, item);
-      }
-    } else if (isEffectItem(item)) {
+    } else if (isBadgeItem(item) || isEffectItem(item)) {
       nextLegacy.add(item.id);
     }
   }
 
   const changedTokens = new Set();
   previews.reconcile(nextTokensById, changedTokens);
-  let badgesChanged = nextLegacy.size !== legacySharedEffects.size;
-  if (!badgesChanged) {
+  let legacyChanged = nextLegacy.size !== legacySharedItems.size;
+  if (!legacyChanged) {
     for (const id of nextLegacy) {
-      if (!legacySharedEffects.has(id)) {
-        badgesChanged = true;
+      if (!legacySharedItems.has(id)) {
+        legacyChanged = true;
         break;
       }
     }
@@ -709,52 +616,29 @@ function receiveItems(items) {
     const prev = tokensById.get(id);
     if (!prev || !sameMarkerInputs(prev, token)) {
       changedTokens.add(id);
-      dirtyBadgeTokens.add(id);
     }
   }
   for (const id of tokensById.keys()) {
     if (!nextTokensById.has(id)) {
       changedTokens.add(id);
-      dirtyBadgeTokens.add(id);
-    }
-  }
-
-  // Detect added, removed, or modified shared badges without JSON.stringify.
-  for (const [id, badge] of nextBadges) {
-    const prev = badgeMarkers.get(id);
-    if (!prev || !sameBadgeSnapshot(prev, badge)) {
-      badgesChanged = true;
-      if (badge.attachedTo) dirtyBadgeTokens.add(badge.attachedTo);
-      else allBadgesDirty = true;
-      if (prev?.attachedTo && prev.attachedTo !== badge.attachedTo) {
-        dirtyBadgeTokens.add(prev.attachedTo);
-      }
-    }
-  }
-  for (const [id, prev] of badgeMarkers) {
-    if (!nextBadges.has(id)) {
-      badgesChanged = true;
-      if (prev.attachedTo) dirtyBadgeTokens.add(prev.attachedTo);
-      else allBadgesDirty = true;
     }
   }
 
   const tokensChanged = changedTokens.size > 0;
-  if (ready && !tokensChanged && !badgesChanged) {
+  if (ready && !tokensChanged && !legacyChanged) {
     tokensById = nextTokensById;
     return;
   }
 
   itemsRevision++;
   tokensById = nextTokensById;
-  badgeMarkers = nextBadges;
-  badgesByToken = nextBadgesByToken;
-  legacySharedEffects = nextLegacy;
+  legacySharedItems = nextLegacy;
 
-  if (!tokensChanged) {
-    renderBadgesSoon();
-    return;
+  if (legacyChanged && legacySharedItems.size) {
+    cleanSharedSoon();
   }
+
+  if (!tokensChanged) return;
 
   const selected = selectedToken();
   if (!sameGeometry(selected, previous)) {
@@ -763,7 +647,6 @@ function receiveItems(items) {
     void positionQuickButton();
   }
 
-  renderBadgesSoon();
   refreshEffects(changedTokens);
 }
 
@@ -820,13 +703,22 @@ function applyPreferences(next) {
   renderLocalSoon();
 }
 
+function applyPersonalIcons(next) {
+  const clean = iconSettings(next);
+  if (sameLayout(personalIcons, clean)) return;
+  personalIcons = clean;
+  iconRevision++;
+  allLocalDirty = true;
+  renderLocalSoon();
+}
+
 async function loadScene(active) {
   const version = ++sceneVersion;
   clearTimeout(sceneLoadRetry);
   sceneLoadRetry = undefined;
-  clearTimeout(badgeRetry);
-  badgeRetry = undefined;
-  badgeFailures = 0;
+  clearTimeout(sharedCleanRetry);
+  sharedCleanRetry = undefined;
+  sharedCleanFailures = 0;
   clearTimeout(localRetry);
   localRetry = undefined;
   localFailures = 0;
@@ -843,11 +735,7 @@ async function loadScene(active) {
   boundsRevision++;
   void showDetails();
   void positionQuickButton();
-  badgeMarkers = new Map();
-  badgesByToken = new Map();
-  dirtyBadgeTokens.clear();
-  allBadgesDirty = true;
-  legacySharedEffects = new Set();
+  legacySharedItems = new Set();
   rebuildLocalIndex([]);
   tokenMedia.clear();
   dirtyLocalTokens.clear();
@@ -874,22 +762,22 @@ async function loadScene(active) {
     ]);
     if (version !== sceneVersion) return;
 
-    const obsoleteLocal = local.filter((item) => item.metadata?.[MARKER_KEY] || item.id === `${namespace}/hover`);
+    const obsoleteLocal = local.filter((item) => item.id === `${namespace}/hover`);
     if (obsoleteLocal.length) await OBR.scene.local.deleteItems(obsoleteLocal.map((item) => item.id));
     if (version !== sceneVersion) return;
 
     const obsoleteIds = new Set(obsoleteLocal.map((item) => item.id));
-    rebuildLocalIndex(local.filter((item) => !obsoleteIds.has(item.id) && isEffectItem(item)
+    rebuildLocalIndex(local.filter((item) => !obsoleteIds.has(item.id)
+      && (isBadgeItem(item) || isEffectItem(item))
       && typeof item.metadata?.[MARKER_CONDITION_KEY] === 'string'));
 
     sceneDpi = dpi;
     sceneLoadFailures = 0;
     ready = true;
-    allBadgesDirty = true;
     allLocalDirty = true;
     if (itemsRevision === revision) receiveItems(items);
     else {
-      renderBadgesSoon();
+      if (legacySharedItems.size) cleanSharedSoon();
       renderLocalSoon();
     }
     showSelection(selectionRevision === selectionAtStart ? selection : latestSelection);
@@ -998,7 +886,7 @@ async function openPanel(tokenIds, anchor) {
 }
 
 function markerDetails(id) {
-  const item = badgeMarkers.get(id);
+  const item = localBadges.get(id);
   if (!item || (!item.visible && playerRole !== 'GM') || !item.grid?.dpi) return undefined;
   const token = tokensById.get(item.attachedTo);
   const status = statusesOf(token).find(({ id: statusId }) => statusId === item.metadata[MARKER_CONDITION_KEY]);
@@ -1060,67 +948,41 @@ function showSelection(selection) {
   if (id) void showDetails(markerDetails(id));
 }
 
-function updateMarkerWriter() {
-  // Only one connected GM writes shared condition badges, even with multiple GM windows open.
+function updateSharedCleaner() {
+  // Only one connected GM deletes legacy shared items, even with multiple GM windows open.
   const writer = playerRole === 'GM' && connectionId && !party.some((player) =>
     player.role === 'GM' && player.connectionId < connectionId);
-  if (Boolean(writer) === canWriteMarkers) return;
-  canWriteMarkers = Boolean(writer);
-  if (canWriteMarkers) {
-    allBadgesDirty = true;
-    renderBadgesSoon();
+  if (Boolean(writer) === canCleanShared) return;
+  canCleanShared = Boolean(writer);
+  if (canCleanShared) {
+    if (legacySharedItems.size) cleanSharedSoon();
   } else {
-    clearTimeout(badgeRetry);
-    badgeRetry = undefined;
-    badgeFailures = 0;
+    clearTimeout(sharedCleanRetry);
+    sharedCleanRetry = undefined;
+    sharedCleanFailures = 0;
   }
 }
 
 async function register() {
-  void watchRoomIcons(OBR.room, (layout) => {
-    roomIcons = layout;
-    iconsReady = true;
-    allBadgesDirty = true;
-    renderBadgesSoon();
-  }).catch((error) => {
-    report(error);
-    // A missing room snapshot must not disable status badges.
-    iconsReady = true;
-    allBadgesDirty = true;
-    renderBadgesSoon();
-  });
+  personalIcons = readIcons(OBR.player.id);
 
-  const refreshPreviews = registerEdits((tokenId, conditionId) => {
+  registerEdits(() => {
     const gms = party.filter((p) => p.role === 'GM').map((p) => p.connectionId);
     if (playerRole === 'GM' && connectionId) gms.push(connectionId);
-    const rawToken = tokenId ? tokensById.get(tokenId) : undefined;
-    const token = rawToken && (rawToken.visible || playerRole === 'GM') ? rawToken : undefined;
-    const bucket = token && badgesByToken.get(tokenId);
-    let hasBadge = false;
-    if (bucket) {
-      for (const item of bucket.values()) {
-        if (item.metadata[MARKER_CONDITION_KEY] === conditionId) {
-          hasBadge = true;
-          break;
-        }
-      }
-    }
     return {
       ready, version: sceneVersion, self: connectionId, party, leader: gms.sort()[0],
-      token, dpi: sceneDpi, hasBadge, roomIcons, iconsReady,
-      role: playerRole, permissions: roomPermissions, permissionsReady,
+      role: playerRole,
     };
   }, (ops, results) => {
-    if (!ready || !permissionsReady || prefs.effectMode === 'off') return;
+    if (!ready || prefs.effectMode === 'off') return;
     const player = { id: OBR.player.id, role: playerRole };
     const eligible = ops.filter(op =>
       (op.kind === 'clear' || (op.kind === 'set' && typeof op.enabled === 'boolean' && statusEffects.has(op.id)))
-      && canEditToken(tokensById.get(op.tokenId), player, roomPermissions));
+      && canEditToken(tokensById.get(op.tokenId), player));
     previews.begin(eligible, results);
   });
 
   let receivedRole = false;
-  let receivedPermissions = false;
   let receivedParty = false;
   let receivedReady = false;
 
@@ -1155,9 +1017,18 @@ async function register() {
     applyPreferences(event.data);
   });
 
+  OBR.broadcast.onMessage(ICON_CHANNEL, (event) => {
+    if (connectionId && event.connectionId && event.connectionId !== connectionId) return;
+    if (event.data?.playerId && event.data.playerId !== OBR.player.id) return;
+    applyPersonalIcons(event.data?.layout);
+  });
+
   window.addEventListener('storage', (event) => {
     if (event.key === PREFS_STORAGE_KEY || event.key === null) {
       applyPreferences(readPreferences());
+    }
+    if (event.key === iconKey(OBR.player.id) || event.key === null) {
+      applyPersonalIcons(readIcons(OBR.player.id));
     }
   });
 
@@ -1187,9 +1058,8 @@ async function register() {
   });
 
   OBR.scene.items.onChange((items) => {
-    badgeFailures = 0;
+    sharedCleanFailures = 0;
     receiveItems(items);
-    refreshPreviews();
   });
   OBR.player.onChange((player) => {
     receivedRole = true;
@@ -1197,27 +1067,21 @@ async function register() {
     playerRole = player.role;
     latestSelection = player.selection;
     selectionRevision++;
-    updateMarkerWriter();
+    updateSharedCleaner();
     if (roleChanged) {
       allLocalDirty = true;
       renderLocalSoon();
     }
     showSelection(player.selection);
   });
-  OBR.room.onPermissionsChange((permissions) => {
-    receivedPermissions = true;
-    roomPermissions = permissions;
-    permissionsReady = true;
-  });
   OBR.party.onChange((players) => {
     receivedParty = true;
     party = players;
-    updateMarkerWriter();
+    updateSharedCleaner();
   });
   OBR.scene.onReadyChange((active) => {
     receivedReady = true;
     void loadScene(active);
-    refreshPreviews();
   });
   OBR.scene.grid.onChange((grid) => {
     if (grid.dpi && grid.dpi !== sceneDpi) {
@@ -1225,28 +1089,21 @@ async function register() {
       boundsRevision++;
       idleChecks = 0;
       void positionQuickButton();
-      allBadgesDirty = true;
       allLocalDirty = true;
-      renderBadgesSoon();
       renderLocalSoon();
     }
   });
 
-  const [role, initialPermissions, connection, players] = await Promise.all([
+  const [role, connection, players] = await Promise.all([
     OBR.player.getRole(),
-    OBR.room.getPermissions(),
     OBR.player.getConnectionId(),
     OBR.party.getPlayers(),
   ]);
   const roleChanged = !receivedRole && playerRole !== role;
   if (!receivedRole) playerRole = role;
-  if (!receivedPermissions) {
-    roomPermissions = initialPermissions;
-    permissionsReady = true;
-  }
   connectionId = connection;
   if (!receivedParty) party = players;
-  updateMarkerWriter();
+  updateSharedCleaner();
   if (roleChanged) {
     allLocalDirty = true;
     renderLocalSoon();

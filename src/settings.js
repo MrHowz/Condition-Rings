@@ -1,5 +1,5 @@
 import project from '../package.json' with { type: 'json' };
-import { defaults, directions, ranges, sameLayout, saveRoomIcons, watchRoomIcons } from './room-icons.js';
+import { defaults, directions, ranges, sameLayout, ICON_CHANNEL, readIcons, saveIcons } from './room-icons.js';
 import { ringLayout } from './model.js';
 import { statusEffects, supportsAnimation } from './status-effects.js';
 import { byId } from './conditions.js';
@@ -45,14 +45,14 @@ export function settingsPage() {
         </details>
       </section>
       <section class="room-section">
-        <h3>ไอคอนสถานะ <small>ทั้งห้อง · GM</small></h3>
+        <h3>ไอคอนสถานะ <small>เฉพาะฉัน</small></h3>
         <p id="layout-note"></p>
         <div class="layout-sample" aria-label="ตัวอย่างการจัดวางไอคอน">
           <div class="sample-token" aria-hidden="true">W</div>
           <div class="sample-icons" aria-hidden="true">${samples.map(id => badge(id, undefined, { lazy: true })).join('')}</div>
         </div>
         <fieldset id="room-fields" disabled>
-          <legend class="sr-only">รูปแบบไอคอนของห้อง</legend>
+          <legend class="sr-only">รูปแบบไอคอนของคุณ</legend>
           ${Object.entries(ranges).map(([key, [min, max]]) =>
             `<label for="layout-${key}">${labels[key]}<output for="layout-${key}"></output></label>
              <input type="range" min="${min}" max="${max}" id="layout-${key}" data-layout-key="${key}">`).join('')}
@@ -69,7 +69,7 @@ export function settingsPage() {
       <p id="layout-message" role="status"></p>
       <div id="layout-actions" hidden>
         <button id="layout-reset" type="button">คืนค่าเริ่มต้น</button>
-        <button id="layout-save" type="button">บันทึกทั้งห้อง</button>
+        <button id="layout-save" type="button">บันทึกสำหรับฉัน</button>
       </div>
     </footer>
   </section>`;
@@ -91,14 +91,10 @@ function preview(page, draft) {
   });
 }
 
-export function roomControls(page, obr, changed) {
+export function iconControls(page, obr, changed) {
   const demo = !obr.isAvailable;
-  let role = demo ? 'GM' : undefined;
-  let loaded = demo;
-  let loadFailed = false;
-  let busy = false;
-  let roomId;
-  let saved = defaults;
+  let playerId = demo ? 'demo' : undefined;
+  let saved = demo ? readIcons(playerId) : defaults;
   let draft = { ...saved };
   const fields = page.querySelector('#room-fields');
   const message = page.querySelector('#layout-message');
@@ -107,16 +103,11 @@ export function roomControls(page, obr, changed) {
   const inputs = [...fields.querySelectorAll('[data-layout-key]')];
 
   function paint() {
-    const allowed = loaded && role === 'GM';
-    fields.disabled = !allowed || busy;
-    page.querySelector('#layout-actions').hidden = !allowed;
-    save.disabled = busy || sameLayout(saved, draft);
-    reset.disabled = busy || sameLayout(defaults, draft);
-    page.querySelector('#layout-note').textContent = loadFailed ? 'โหลดค่าห้องไม่ได้ ลองเปิดแผงใหม่'
-      : !loaded ? 'กำลังโหลดค่าของห้อง…'
-      : demo ? 'ทดลองในเดโมเท่านั้น โหลดหน้าใหม่เพื่อเริ่มต้นใหม่'
-      : allowed ? 'ตรวจตัวอย่างก่อนบันทึก การเปลี่ยนแปลงมีผลกับทุกคน'
-      : 'ดูค่าได้ทุกคน เฉพาะ GM ที่แก้ไขได้';
+    fields.disabled = !playerId;
+    page.querySelector('#layout-actions').hidden = !playerId;
+    save.disabled = sameLayout(saved, draft);
+    reset.disabled = sameLayout(defaults, draft);
+    page.querySelector('#layout-note').textContent = 'มีผลเฉพาะคุณในเบราว์เซอร์นี้ทุกห้อง';
     for (const input of inputs) {
       const value = draft[input.dataset.layoutKey];
       input.value = String(value);
@@ -126,24 +117,12 @@ export function roomControls(page, obr, changed) {
     preview(page, draft);
   }
 
-  function receive(layout) {
-    const conflict = loaded && !sameLayout(saved, draft) && !sameLayout(draft, layout);
-    loadFailed = false;
-    loaded = true;
-    saved = layout;
+  function connect() {
+    playerId = demo ? 'demo' : obr.player.id;
+    saved = readIcons(playerId);
     draft = { ...saved };
-    message.textContent = conflict ? 'ค่าห้องเปลี่ยนแล้ว กรุณาตรวจค่าใหม่' : '';
     changed(saved);
     paint();
-  }
-
-  function connect() {
-    if (demo) return;
-    roomId = obr.room.id;
-    void watchRoomIcons(obr.room, receive).catch(() => {
-      loadFailed = true;
-      paint();
-    });
   }
 
   fields.addEventListener('input', event => {
@@ -155,30 +134,22 @@ export function roomControls(page, obr, changed) {
   });
   reset.onclick = () => {
     draft = { ...defaults };
-    message.textContent = sameLayout(draft, saved) ? '' : 'กดบันทึกเพื่อใช้ค่าเริ่มต้นทั้งห้อง';
+    message.textContent = sameLayout(draft, saved) ? '' : 'กดบันทึกเพื่อใช้ค่าเริ่มต้นของคุณ';
     paint();
   };
   save.onclick = async () => {
-    if (busy || !loaded || role !== 'GM' || sameLayout(saved, draft)) return;
-    busy = true;
-    message.textContent = 'กำลังบันทึก…';
+    if (fields.disabled || sameLayout(saved, draft)) return;
+    const { layout, persisted } = saveIcons(playerId, draft);
+    saved = layout;
+    changed(layout);
     paint();
-    const pending = draft;
-    const previous = saved;
-    try {
-      const result = demo ? { layout: pending } : await saveRoomIcons(obr, roomId, previous, pending);
-      if (result.conflict) {
-        receive(result.layout);
-        message.textContent = 'ค่าห้องเปลี่ยนแล้ว กรุณาตรวจค่าใหม่';
-      } else if (previous === saved || sameLayout(saved, pending)) {
-        receive(result.layout);
-        message.textContent = demo ? 'อัปเดตเดโมแล้ว' : 'บันทึกทั้งห้องแล้ว';
+    message.textContent = persisted ? 'บันทึกสำหรับคุณแล้ว' : 'ใช้ชั่วคราว เบราว์เซอร์ไม่อนุญาตให้บันทึก';
+    if (!demo) {
+      try {
+        await obr.broadcast.sendMessage(ICON_CHANNEL, { playerId, layout }, { destination: 'LOCAL' });
+      } catch {
+        message.textContent = persisted ? 'บันทึกแล้ว หากไอคอนไม่เปลี่ยนให้โหลดหน้าใหม่' : 'ใช้ค่าไม่ได้ กรุณาลองอีกครั้ง';
       }
-    } catch {
-      message.textContent = 'บันทึกไม่ได้ ตรวจสิทธิ์แล้วลองอีกครั้ง';
-    } finally {
-      busy = false;
-      paint();
     }
   };
   const details = page.querySelector('#individual-effects');
@@ -197,14 +168,8 @@ export function roomControls(page, obr, changed) {
   paint();
   return {
     connect,
-    role(next) {
-      if (role === next) return;
-      role = next;
-      draft = { ...saved };
-      message.textContent = '';
-      paint();
-    },
     show() {
+      if (playerId) connect();
       hydrate(sampleBox ?? page);
       if (details?.open) hydrate(details);
       draft = { ...saved };

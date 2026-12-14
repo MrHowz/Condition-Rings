@@ -1,5 +1,5 @@
 import { defaults } from './room-icons.js';
-import { roomControls, settingsPage } from './settings.js';
+import { iconControls, settingsPage } from './settings.js';
 import { summarize } from './selection.js';
 import { batchPanel, demoSelection, renderGroup } from './batch-panel.js';
 import { searchCatalog } from './catalog.js';
@@ -37,8 +37,8 @@ const initialConditions = demo && statusEffects.has(preview) ? [[preview]]
 const SLOT_ORDER = { aura: 0, overlay: 1 };
 let catalogImages;
 let icons;
-let roomSettings;
-let roomLayout = defaults;
+let iconSettingsPanel;
+let iconLayout = defaults;
 let scrollSnapshot;
 let undoClear;
 let noticeTimer;
@@ -146,10 +146,11 @@ function setup() {
     switcher.textContent = multiple ? 'ลองโทเคนเดียว' : 'ลองหลายโทเคน';
     app.querySelector('.board-heading').append(switcher);
   }
-  roomSettings = roomControls(document.querySelector('#settings-page'), OBR, layout => {
-    roomLayout = layout;
+  iconSettingsPanel = iconControls(document.querySelector('#settings-page'), OBR, layout => {
+    iconLayout = layout;
     if (demo && !multiple) renderMap(activeStatuses());
   });
+  if (demo) iconSettingsPanel.connect();
   icons = setupIcons(app, activeStatuses, state);
   batches = batchPanel(() => state.group, submit, announce, demo ? undefined : edits.submitBatch);
   document.querySelector('#category').addEventListener('change', event => {
@@ -279,7 +280,7 @@ function showSettings(open) {
   state.settingsOpen = open;
   syncSettingsUi();
   if (open) {
-    roomSettings.show();
+    iconSettingsPanel.show();
     panel.scrollTop = 0;
     document.querySelector('#settings-back').focus({ preventScroll: true });
   } else {
@@ -641,8 +642,8 @@ function renderEffects(active) {
 function renderMap(active) {
   renderEffects(active);
   const markers = document.querySelector('#markers');
-  const size = demoCell * (roomLayout.size / 100);
-  const positions = ringLayout({ x: 0, y: 0, width: demoCell, height: demoCell, size }, active.length, roomLayout);
+  const size = demoCell * (iconLayout.size / 100);
+  const positions = ringLayout({ x: 0, y: 0, width: demoCell, height: demoCell, size }, active.length, iconLayout);
   markers.style.setProperty('--demo-size', size + 'px');
   const buttons = [...markers.children];
   const existing = new Map(buttons.map((button) => [button.dataset.map, button]));
@@ -778,7 +779,7 @@ async function changeCondition(id, enabled, delta) {
     await submit(delta ? { kind: 'step', id, delta } : { kind: 'set', id, enabled });
   } catch (error) {
     console.error('Condition Rings', error);
-    if (version === refreshVersion) announce('บันทึกไม่ได้ โปรดตรวจสิทธิ์และลองอีกครั้ง', {
+    if (version === refreshVersion) announce('บันทึกสถานะไม่ได้ กรุณาลองอีกครั้ง', {
       tone: 'error', undoLabel: undoClear ? 'เลิกทำ (Undo)' : '',
     });
   }
@@ -948,13 +949,12 @@ let refreshVersion = 0;
 let lastRenderedSceneReady = false;
 let lastRenderedConnecting = !demo;
 let player = demo ? { id: 'me', role: 'PLAYER' } : undefined;
-let permissions = demo ? ['CHARACTER_UPDATE', 'CHARACTER_OWNER_ONLY'] : [];
 
 function applyToken() {
   if (state.connecting) return;
   if (multiple) {
     const tokens = state.sceneReady ? tokenIds.map(id => edits.preview(id)) : [];
-    const group = summarize(tokens, tokenIds.length, player, permissions);
+    const group = summarize(tokens, tokenIds.length, player);
     state.group = state.sceneReady ? group : undefined;
     state.token = group.visible[0];
     state.editable = group.editable.length > 0;
@@ -973,7 +973,7 @@ function applyToken() {
   const token = state.sceneReady && isToken(latestToken)
     && (latestToken.visible || player?.role === 'GM') ? edits.preview(fixedToken) : undefined;
   const previous = state.token;
-  const editable = canEditToken(token, player, permissions);
+  const editable = canEditToken(token, player);
   const sceneReadyChanged = lastRenderedSceneReady !== state.sceneReady;
   const connectingChanged = lastRenderedConnecting !== state.connecting;
   if (token?.id !== previous?.id) {
@@ -1007,17 +1007,10 @@ async function refreshScene(active) {
 }
 
 async function connect() {
-  roomSettings.connect();
+  iconSettingsPanel.connect();
   const selectedIds = new Set(tokenIds);
-  let receivedPermissions = false;
   OBR.player.onChange((currentPlayer) => {
     player = currentPlayer;
-    roomSettings.role(player.role);
-    applyToken();
-  });
-  OBR.room.onPermissionsChange((currentPermissions) => {
-    receivedPermissions = true;
-    permissions = currentPermissions;
     applyToken();
   });
   OBR.scene.items.onChange((items) => {
@@ -1040,13 +1033,11 @@ async function connect() {
   });
   OBR.scene.onReadyChange((active) => void refreshScene(active).catch(connectionError));
   const version = refreshVersion;
-  const [role, initialPermissions] = await Promise.all([
-    OBR.player.getRole(), OBR.room.getPermissions(),
+  const [role] = await Promise.all([
+    OBR.player.getRole(),
     OBR.scene.isReady().then((ready) => version === refreshVersion ? refreshScene(ready) : undefined),
   ]);
   player ??= { id: OBR.player.id, role };
-  roomSettings.role(player.role);
-  if (!receivedPermissions) permissions = initialPermissions;
   state.connecting = false;
   applyToken();
 }

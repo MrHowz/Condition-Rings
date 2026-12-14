@@ -104,7 +104,8 @@ function markerGrid(image, marker) {
 }
 
 export async function markerItem(marker) {
-  const id = await deterministicId(marker.token, marker.status.id);
+  // Scope personal local badges separately from legacy shared scene badges to avoid ID collisions.
+  const id = await deterministicId(marker.token, marker.effect ? marker.status.id : `local/${marker.status.id}`);
   if (marker.commands) {
     return buildPath().id(id).name(marker.tintName ?? 'Poisoned · Tint')
       .commands(marker.commands).fillRule('evenodd')

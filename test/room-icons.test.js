@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ICON_KEY, defaults, iconSettings, saveRoomIcons, watchRoomIcons } from '../src/room-icons.js';
+import { ICON_CHANNEL, defaults, iconKey, iconSettings, readIcons, saveIcons, sameLayout } from '../src/room-icons.js';
 import { ringLayout, writeStatus } from '../src/model.js';
 import { tokenMarkers } from '../src/marker-layout.js';
 import { panelSize } from '../src/panel-layout.js';
@@ -67,49 +67,49 @@ test('character and mount badges scale with the shorter token edge', () => {
   }
 });
 
-test('GM-only partial updates are scoped to one room and skip outdated snapshots', async () => {
-  const writes = [];
-  let role = 'PLAYER';
-  const room = { id: 'A', getMetadata: async () => ({ other: 'untouched' }), setMetadata: async patch => writes.push(patch) };
-  const obr = { room, player: { getRole: async () => role } };
-  const next = { ...defaults, size: 28 };
-  await assert.rejects(saveRoomIcons(obr, 'A', defaults, next));
-  role = 'GM';
-  await assert.rejects(saveRoomIcons(obr, 'B', defaults, next));
-  assert.equal((await saveRoomIcons(obr, 'A', next, defaults)).conflict, true);
-  assert.equal(writes.length, 0);
-  await saveRoomIcons(obr, 'A', defaults, next);
-  assert.deepEqual(writes, [{ [ICON_KEY]: next }]);
-  room.getMetadata = async () => ({ [ICON_KEY]: next });
-  await saveRoomIcons(obr, 'A', next, defaults);
-  assert.deepEqual(writes[1], { [ICON_KEY]: defaults });
+function memoryStorage(initial = {}) {
+  const store = new Map(Object.entries(initial));
+  return {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+  };
+}
+
+test('personal icon settings isolate each player and sanitize saved values', () => {
+  const storage = memoryStorage();
+  assert.notEqual(iconKey('player-a'), iconKey('player-b'));
+  assert.ok(iconKey('player-a').startsWith(ICON_CHANNEL + '/'));
+  assert.deepEqual(readIcons('player-a', storage), defaults);
+
+  const savedA = saveIcons('player-a', { size: 28, gap: 15, distance: 12, start: 90 }, storage);
+  assert.equal(savedA.persisted, true);
+  assert.deepEqual(savedA.layout, { size: 28, gap: 15, distance: 12, start: 90 });
+  assert.deepEqual(readIcons('player-a', storage), savedA.layout);
+  assert.deepEqual(readIcons('player-b', storage), defaults);
+
+  const savedB = saveIcons('player-b', { size: 99, gap: -5, distance: 40, start: 180 }, storage);
+  assert.deepEqual(savedB.layout, { size: 36, gap: 0, distance: 40, start: 180 });
+  assert.deepEqual(readIcons('player-a', storage), savedA.layout);
+  assert.deepEqual(readIcons('player-b', storage), savedB.layout);
+  assert.equal(sameLayout(readIcons('player-a', storage), savedA.layout), true);
 });
 
-test('late room reads and unrelated metadata events cannot revert a newer change', async () => {
-  let emit;
-  const received = [];
-  const next = { ...defaults, gap: 20 };
-  const room = {
-    onMetadataChange(fn) { emit = fn; },
-    async getMetadata() { emit({ [ICON_KEY]: next }); return {}; },
-  };
-  await watchRoomIcons(room, layout => received.push(layout));
-  emit({ [ICON_KEY]: next, other: true });
-  emit({});
-  assert.deepEqual(received, [next, defaults]);
-});
+test('corrupt or blocked storage safely falls back to defaults without throwing', () => {
+  const corrupt = memoryStorage({ [iconKey('player-a')]: '{broken-json' });
+  assert.deepEqual(readIcons('player-a', corrupt), defaults);
 
-test('a failed initial room read retries and receives a later snapshot', async () => {
-  let calls = 0;
-  const received = [];
-  const room = {
-    onMetadataChange() {},
-    async getMetadata() {
-      if (++calls === 1) throw Error('temporary failure');
-      return { [ICON_KEY]: { size: 28 } };
-    },
+  const blocked = {
+    getItem() { throw new Error('blocked'); },
+    setItem() { throw new Error('blocked'); },
   };
-  await watchRoomIcons(room, layout => received.push(layout));
-  assert.equal(calls, 2);
-  assert.deepEqual(received, [{ ...defaults, size: 28 }]);
+  assert.deepEqual(readIcons('player-a', blocked), defaults);
+  assert.deepEqual(readIcons('player-a', null), defaults);
+
+  const unsaved = saveIcons('player-a', { ...defaults, size: 24 }, blocked);
+  assert.equal(unsaved.persisted, false);
+  assert.deepEqual(unsaved.layout, { ...defaults, size: 24 });
+
+  const nullSave = saveIcons('player-a', { ...defaults, size: 22 }, null);
+  assert.equal(nullSave.persisted, false);
+  assert.deepEqual(nullSave.layout, { ...defaults, size: 22 });
 });

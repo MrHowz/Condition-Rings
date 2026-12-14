@@ -6,8 +6,7 @@ import { planBatch, summarize, undoTasks } from '../src/selection.js';
 import { demoSelection } from '../src/batch-panel.js';
 
 const player = { id: 'me', role: 'PLAYER' };
-const permissions = ['CHARACTER_UPDATE', 'CHARACTER_OWNER_ONLY'];
-const group = tokens => summarize(tokens, tokens.length, player, permissions);
+const group = tokens => summarize(tokens, tokens.length, player);
 const ratio = tokens => group(tokens).statuses.find(s => s.id === 'poisoned')?.ratio;
 const set = enabled => ({ kind: 'set', id: 'poisoned', enabled });
 const step = delta => ({ kind: 'step', id: 'exhaustion', delta });
@@ -23,6 +22,7 @@ function execute(tokens, tasks) {
 
 test('editable counts exclude skipped tokens, partial fills only gaps then removal targets all', () => {
   const tokens = demoSelection();
+  tokens[4].visible = tokens[5].visible = false;
   const initial = structuredClone(tokens);
   const selection = group(tokens);
   assert.deepEqual([selection.selected, selection.editable.length, selection.skipped], [6,4,2]);
@@ -43,6 +43,7 @@ test('editable counts exclude skipped tokens, partial fills only gaps then remov
 
 test('direct strip removal and undo touch only tokens that had the status', () => {
   const tokens = demoSelection();
+  tokens[4].visible = tokens[5].visible = false;
   const remove = planBatch(group(tokens), set(false));
   assert.deepEqual(remove.map(t => t.tokenId), ['demo-0', 'demo-2']);
   const results = execute(tokens, remove);
@@ -53,6 +54,7 @@ test('direct strip removal and undo touch only tokens that had the status', () =
 
 test('mixed exhaustion applies independent steps, clamps at 6 and removes at 0', () => {
   const tokens = demoSelection();
+  tokens[4].visible = tokens[5].visible = false;
   const run = delta => execute(tokens, planBatch(group(tokens), step(delta)));
   const up = run(1);
   assert.equal(up.length, 3);
@@ -69,6 +71,7 @@ test('mixed exhaustion applies independent steps, clamps at 6 and removes at 0',
 
 test('only confirmed deltas revert, unrelated changes survive and later edits win', () => {
   const tokens = demoSelection();
+  tokens[4].visible = tokens[5].visible = false;
   const [one, two] = planBatch(group(tokens), set(true));
   const results = [...execute(tokens, [one]), two];
   const reverse = undoTasks(results);
@@ -84,6 +87,7 @@ test('only confirmed deltas revert, unrelated changes survive and later edits wi
 
 test('clear confirmation covers only affected tokens and never clears a changed snapshot', () => {
   const tokens = demoSelection();
+  tokens[4].visible = tokens[5].visible = false;
   const selection = group(tokens);
   assert.deepEqual([selection.affected, selection.total], [4,6]);
   const tasks = planBatch(selection, { kind: 'clear' });
@@ -96,16 +100,18 @@ test('clear confirmation covers only affected tokens and never clears a changed 
   assert.equal(group(tokens).total, 8);
 });
 
-test('zero editable tokens yield no actions and invisible tokens never leak statuses', () => {
+test('players edit all visible tokens, including those owned by others', () => {
   const tokens = demoSelection();
+  assert.equal(group(tokens).editable.length, 6);
+  assert.equal(planBatch(group(tokens), set(true)).length, 3);
   tokens[0].visible = false;
   writeStatus(tokens[0], 'invisible', true);
-  const readOnly = summarize(tokens, 6, player, []);
-  assert.equal(readOnly.editable.length, 0);
-  assert.equal(readOnly.skipped, 6);
-  assert.equal(readOnly.visible.length, 5);
-  assert.ok(!readOnly.statuses.some(s => s.id === 'invisible'));
-  assert.deepEqual(planBatch(readOnly, set(true)), []);
-  assert.deepEqual(planBatch(readOnly, { kind: 'clear' }), []);
-  assert.equal(summarize(tokens, 6, { role: 'GM' }, []).editable.length, 6);
+  const selection = group(tokens);
+  assert.equal(selection.editable.length, 5);
+  assert.equal(selection.skipped, 1);
+  assert.ok(!selection.statuses.some(s => s.id === 'invisible'));
+  assert.equal(summarize(tokens, 6, { role: 'GM' }).editable.length, 6);
+  for (const token of tokens) token.visible = false;
+  assert.deepEqual(planBatch(group(tokens), set(true)), []);
+  assert.deepEqual(planBatch(group(tokens), { kind: 'clear' }), []);
 });
