@@ -7,6 +7,8 @@ import { statusEffects } from './status-effects.js';
 
 const BADGE_PIXELS = 384;
 const ATTACHMENT_BEHAVIOR = ['ROTATION', 'SCALE', 'LOCKED', 'COPY'];
+const ID_CACHE_MAX = 1024;
+const idCache = new Map();
 export { EFFECT_KEY, ORBIT_KEY, effectId, sceneMarkers, tokenMarkers, effectMarkers };
 
 function fallbackHashBytes(text) {
@@ -29,6 +31,10 @@ function fallbackHashBytes(text) {
 }
 
 async function deterministicId(tokenId, statusId) {
+  const cacheKey = `${tokenId}\0${statusId}`;
+  const cached = idCache.get(cacheKey);
+  if (cached) return cached;
+
   const payload = JSON.stringify([tokenId, statusId]);
   let bytes;
   if (globalThis.crypto?.subtle?.digest) {
@@ -40,7 +46,25 @@ async function deterministicId(tokenId, statusId) {
   bytes[6] = (bytes[6] & 15) | 128;
   bytes[8] = (bytes[8] & 63) | 128;
   const hex = Array.from(bytes.subarray(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join('');
-  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+  const id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+  if (idCache.size >= ID_CACHE_MAX) idCache.delete(idCache.keys().next().value);
+  idCache.set(cacheKey, id);
+  return id;
+}
+
+function sameCommands(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const ca = a[i];
+    const cb = b[i];
+    if (ca === cb) continue;
+    if (!Array.isArray(ca) || !Array.isArray(cb) || ca.length !== cb.length) return false;
+    for (let j = 0; j < ca.length; j++) {
+      if (ca[j] !== cb[j]) return false;
+    }
+  }
+  return true;
 }
 
 function markerText({ status, effect }) {
@@ -89,7 +113,7 @@ export async function markerItem(marker) {
       .strokeOpacity(marker.stroke?.opacity ?? 0).strokeWidth(marker.stroke?.width ?? 0)
       .position(marker.position).rotation(marker.rotation).scale(marker.scale)
       .layer('ATTACHMENT').zIndex(marker.zIndex).attachedTo(marker.token)
-      .disableAttachmentBehavior(['LOCKED','COPY'])
+      .disableAttachmentBehavior(['LOCKED', 'COPY'])
       .visible(marker.visible).locked(true).disableAutoZIndex(true).disableHit(true)
       .metadata({ [EFFECT_KEY]: true, [MARKER_CONDITION_KEY]: marker.status.id }).build();
   }
@@ -118,20 +142,24 @@ export function markerChanges(item, marker) {
   const changes = {};
   if (marker.commands) {
     const fillOpacity = marker.opacity ?? TINT_OPACITY;
-    const style = {fillOpacity};
-    if (marker.stroke) Object.assign(style, {
-      strokeWidth:marker.stroke.width, strokeOpacity:marker.stroke.opacity, strokeColor:marker.stroke.color,
-    });
-    if (Object.keys(style).some(key=>item.style[key]!==style[key])) {
+    const style = { fillOpacity };
+    if (marker.stroke) {
+      Object.assign(style, {
+        strokeWidth: marker.stroke.width,
+        strokeOpacity: marker.stroke.opacity,
+        strokeColor: marker.stroke.color,
+      });
+    }
+    if (Object.keys(style).some((key) => item.style[key] !== style[key])) {
       changes.style = { ...item.style, ...style };
     }
-    for (const key of ['rotation','visible','zIndex']) {
+    for (const key of ['rotation', 'visible', 'zIndex']) {
       if (item[key] !== marker[key]) changes[key] = marker[key];
     }
-    for (const key of ['position','scale']) {
+    for (const key of ['position', 'scale']) {
       if (item[key].x !== marker[key].x || item[key].y !== marker[key].y) changes[key] = marker[key];
     }
-    if (item.commands !== marker.commands && JSON.stringify(item.commands) !== JSON.stringify(marker.commands)) {
+    if (!sameCommands(item.commands, marker.commands)) {
       changes.commands = marker.commands;
     }
     return changes;

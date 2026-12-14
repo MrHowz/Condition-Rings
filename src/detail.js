@@ -1,6 +1,7 @@
 import OBR from '@owlbear-rodeo/sdk';
 import { byId } from './conditions.js';
-import { DETAIL } from './constants.js';
+import { DETAIL, STATUS_KEY } from './constants.js';
+import { EDIT } from './edits.js';
 import { canEditToken, isToken, statusesOf } from './model.js';
 import { editClient } from './edit-client.js';
 import { conditionCard } from './view.js';
@@ -121,6 +122,29 @@ detail.addEventListener('click', (event) => {
   }
 });
 
+function sameRawStatuses(a, b) {
+  if (a === b) return true;
+  const al = Array.isArray(a) ? a : [];
+  const bl = Array.isArray(b) ? b : [];
+  if (al.length !== bl.length) return false;
+  for (let i = 0; i < al.length; i++) {
+    if (al[i]?.id !== bl[i]?.id || al[i]?.level !== bl[i]?.level) return false;
+  }
+  return true;
+}
+
+function sameDetailToken(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.id === b.id
+    && a.type === b.type
+    && a.layer === b.layer
+    && a.visible === b.visible
+    && a.createdUserId === b.createdUserId
+    && a.metadata?.[EDIT] === b.metadata?.[EDIT]
+    && sameRawStatuses(a.metadata?.[STATUS_KEY], b.metadata?.[STATUS_KEY]);
+}
+
 if (OBR.isAvailable) {
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') void OBR.popover.close(DETAIL);
@@ -157,8 +181,13 @@ if (OBR.isAvailable) {
       }
     });
     OBR.scene.items.onChange((items) => {
+      const next = items.find(({ id }) => id === tokenId);
+      if ((updated || loaded) && sameDetailToken(latestToken, next)) {
+        updated = true;
+        return;
+      }
       updated = true;
-      latestToken = items.find(({ id }) => id === tokenId);
+      latestToken = next;
       render();
     });
 

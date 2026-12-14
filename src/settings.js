@@ -30,7 +30,7 @@ export function settingsPage() {
           <summary>ตั้งค่ารายเอฟเฟกต์ <span id="effect-count"></span></summary>
           <p id="effect-limit"></p>
           ${[...statusEffects].map(([id, art]) => `<label class="effect-option">
-            ${badge(id)}<span>${escapeHtml(byId.get(id).name)}</span>
+            ${badge(id, undefined, { lazy: true })}<span>${escapeHtml(byId.get(id).name)}</span>
             <select data-effect-id="${id}">
               ${supportsAnimation(art) ? '<option value="animated">แอนิเมชัน</option>' : '<option value="auto">เฉพาะโหมดภาพนิ่ง</option>'}
               <option value="static">ภาพนิ่ง</option><option value="off">ปิด</option>
@@ -44,7 +44,7 @@ export function settingsPage() {
         <p id="layout-note"></p>
         <div class="layout-sample" aria-label="ตัวอย่างการจัดวางไอคอน">
           <div class="sample-token" aria-hidden="true">W</div>
-          <div class="sample-icons" aria-hidden="true">${samples.map(id => badge(id)).join('')}</div>
+          <div class="sample-icons" aria-hidden="true">${samples.map(id => badge(id, undefined, { lazy: true })).join('')}</div>
         </div>
         <fieldset id="room-fields" disabled>
           <legend class="sr-only">รูปแบบไอคอนของห้อง</legend>
@@ -176,7 +176,19 @@ export function roomControls(page, obr, changed) {
       paint();
     }
   };
-  new ResizeObserver(() => preview(page, draft)).observe(page.querySelector('.layout-sample'));
+  const details = page.querySelector('#individual-effects');
+  const sampleBox = page.querySelector('.layout-sample');
+  const hydrate = (root) => {
+    if (!root) return;
+    for (const img of root.querySelectorAll('img[data-src]')) {
+      img.src = img.dataset.src;
+      delete img.dataset.src;
+    }
+  };
+  details?.addEventListener('toggle', () => {
+    if (details.open) hydrate(details);
+  });
+  new ResizeObserver(() => preview(page, draft)).observe(sampleBox);
   paint();
   return {
     connect,
@@ -188,6 +200,8 @@ export function roomControls(page, obr, changed) {
       paint();
     },
     show() {
+      hydrate(sampleBox ?? page);
+      if (details?.open) hydrate(details);
       draft = { ...saved };
       message.textContent = '';
       paint();

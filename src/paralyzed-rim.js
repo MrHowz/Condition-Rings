@@ -53,10 +53,10 @@ export async function readRim(url){
   await image.decode();
   const canvas=document.createElement('canvas');
   const ctx=canvas.getContext('2d');
-  // Fine details may exceed traceAlpha's edge limit at full resolution.
-  for(const n of [resolution,384]){
+  // Trace at 384px (4x fewer pixels than 768px) before normalizing to 256-unit curves.
+  for(const n of [384, 256]){
     canvas.width=canvas.height=n;
-    ctx.filter='blur(1.2px)';
+    ctx.filter='blur(0.8px)';
     ctx.drawImage(image,0,0,n,n);
     const rim=smoothRim(traceAlpha(ctx.getImageData(0,0,n,n).data,n),n);
     if(rim) return rim;
@@ -64,8 +64,10 @@ export async function readRim(url){
   return null;
 }
 
-export function rimCache(refresh,read=readRim){
-  return tintCache(refresh,read,{timeoutMs:10000,delays:[500,1500,4000,15000,60000]});
+export function rimCache(refresh, read=readRim, options){
+  return tintCache(refresh, read, {
+    timeoutMs:10000, delays:[500,1500,4000,15000,60000], ...options,
+  });
 }
 
 // Keep the halo lit between strikes. Only the three inner highlights intensify.

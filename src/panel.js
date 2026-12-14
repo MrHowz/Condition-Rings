@@ -8,11 +8,11 @@ import { panelSize } from './panel-layout.js';
 import OBR from '@owlbear-rodeo/sdk';
 import { byId, categories, conditions, mapBadgeImageUrl } from './conditions.js';
 import {
-  PANEL, PREFS_CHANNEL, PREFS_STORAGE_KEY, extensionIconUrl,
+  PANEL, PREFS_CHANNEL, PREFS_STORAGE_KEY, STATUS_KEY, extensionIconUrl,
 } from './constants.js';
 import { escapeAttr, escapeHtml, escapeSelector } from './html.js';
 import { canEditToken, isToken, ringLayout, statusesOf, writeStatus } from './model.js';
-import { applyEdit } from './edits.js';
+import { EDIT, applyEdit } from './edits.js';
 import { editClient } from './edit-client.js';
 import { defaultEffectMode, readPreferences, writePreferences } from './preferences.js';
 import { effectiveMode, statusEffects, stillImages, supportsAnimation } from './status-effects.js';
@@ -151,7 +151,7 @@ function setup() {
     if (demo && !multiple) renderMap(activeStatuses());
   });
   icons = setupIcons(app, activeStatuses, state);
-  batches = batchPanel(() => state.group, submit, announce);
+  batches = batchPanel(() => state.group, submit, announce, demo ? undefined : edits.submitBatch);
   document.querySelector('#category').addEventListener('change', event => {
     setFilter(event.target.value);
     renderCatalog();
@@ -885,7 +885,46 @@ function setFilter(category) {
   document.querySelector('#category').value = category;
 }
 
-let groupSignature;
+function sameRawStatuses(a, b) {
+  if (a === b) return true;
+  const al = Array.isArray(a) ? a : [];
+  const bl = Array.isArray(b) ? b : [];
+  if (al.length !== bl.length) return false;
+  for (let i = 0; i < al.length; i++) {
+    if (al[i]?.id !== bl[i]?.id || al[i]?.level !== bl[i]?.level) return false;
+  }
+  return true;
+}
+
+function samePanelToken(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.id === b.id
+    && a.type === b.type
+    && a.layer === b.layer
+    && a.visible === b.visible
+    && a.name === b.name
+    && a.createdUserId === b.createdUserId
+    && a.metadata?.[EDIT] === b.metadata?.[EDIT]
+    && sameRawStatuses(a.metadata?.[STATUS_KEY], b.metadata?.[STATUS_KEY]);
+}
+
+function sameGroupSnapshot(a, b) {
+  if (!a || !b) return false;
+  if (a.sceneReady !== b.sceneReady
+    || a.visible.length !== b.visible.length
+    || a.editableIds.length !== b.editableIds.length) return false;
+  for (let i = 0; i < a.editableIds.length; i++) {
+    if (a.editableIds[i] !== b.editableIds[i]) return false;
+  }
+  for (let i = 0; i < a.visible.length; i++) {
+    if (a.visible[i].id !== b.visible[i].id
+      || !sameRawStatuses(a.visible[i].statuses, b.visible[i].statuses)) return false;
+  }
+  return true;
+}
+
+let groupSnapshot;
 let itemsRevision = 0;
 let refreshVersion = 0;
 let lastRenderedSceneReady = false;
@@ -901,9 +940,13 @@ function applyToken() {
     state.group = state.sceneReady ? group : undefined;
     state.token = group.visible[0];
     state.editable = group.editable.length > 0;
-    const signature = JSON.stringify([state.sceneReady, group.visible.map(t => [t.id, statusesOf(t)]), group.editable.map(t => t.id)]);
-    if (signature !== groupSignature) {
-      groupSignature = signature;
+    const nextSnapshot = {
+      sceneReady: state.sceneReady,
+      visible: group.visible.map(t => ({ id: t.id, statuses: statusesOf(t) })),
+      editableIds: group.editable.map(t => t.id),
+    };
+    if (!sameGroupSnapshot(groupSnapshot, nextSnapshot)) {
+      groupSnapshot = nextSnapshot;
       render();
     }
     return;
@@ -922,7 +965,7 @@ function applyToken() {
   }
   const shouldRender = connectingChanged || sceneReadyChanged || token?.id !== previous?.id
     || token?.name !== previous?.name || editable !== state.editable
-    || JSON.stringify(statusesOf(token)) !== JSON.stringify(statusesOf(previous));
+    || !sameRawStatuses(statusesOf(token), statusesOf(previous));
   state.token = token;
   state.editable = editable;
   lastRenderedSceneReady = state.sceneReady;
@@ -961,8 +1004,20 @@ async function connect() {
   });
   OBR.scene.items.onChange((items) => {
     itemsRevision++;
+    const next = new Map();
+    for (const item of items) if (selectedIds.has(item.id)) next.set(item.id, item);
+    let changed = next.size !== latest.size;
+    if (!changed) {
+      for (const [id, item] of next) {
+        if (!samePanelToken(latest.get(id), item)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
     latest.clear();
-    for (const item of items) if (selectedIds.has(item.id)) latest.set(item.id, item);
+    for (const [id, item] of next) latest.set(id, item);
     scheduleRedraw();
   });
   OBR.scene.onReadyChange((active) => void refreshScene(active).catch(connectionError));

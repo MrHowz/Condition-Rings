@@ -17,9 +17,17 @@ import { rimCache, rimMarkers, rimPulse, pulseOpacity, RIM_IDS } from './paralyz
 
 import { deadPortraitMarker, readDeadPortrait } from './dead-portrait.js';
 
-const portraits = tintCache(renderLocalSoon, readDeadPortrait, {timeoutMs:10000, delays:[500,2000,15000,60000]});
-const tints = tintCache(renderLocalSoon);
-const rims = rimCache(renderLocalSoon);
+const triggerMediaLocal = () => {
+  if (!tokenMedia.size) return;
+  for (const id of tokenMedia.keys()) dirtyLocalTokens.add(id);
+  renderLocalSoon();
+};
+
+const portraits = tintCache(triggerMediaLocal, readDeadPortrait, {
+  timeoutMs: 10000, delays: [500, 2000, 15000, 60000], maxCompleted: 48, concurrency: 2,
+});
+const tints = tintCache(triggerMediaLocal, undefined, { maxCompleted: 48, concurrency: 2 });
+const rims = rimCache(triggerMediaLocal, undefined, { maxCompleted: 48, concurrency: 2 });
 const rimClocks = new Map();
 let rimTimer;
 
@@ -32,13 +40,15 @@ let latestSelection;
 let selectionRevision = 0;
 let canWriteMarkers = false;
 let playerRole;
+let roomPermissions = [];
+let permissionsReady = false;
 let connectionId;
 let party = [];
 let sceneVersion = 0;
 let sceneLoadRetry;
 let sceneLoadFailures = 0;
 
-let tokens = [];
+let tokensById = new Map();
 let itemsRevision = 0;
 let sceneDpi = 150;
 let roomIcons = defaults;
@@ -50,6 +60,9 @@ let renderingBadges = false;
 let badgeRetry;
 let badgeFailures = 0;
 let badgeMarkers = new Map();
+let badgesByToken = new Map();
+let dirtyBadgeTokens = new Set();
+let allBadgesDirty = true;
 let legacySharedEffects = new Set();
 
 // Local Status Effects (OBR.scene.local, every client)
@@ -60,6 +73,11 @@ let renderingLocal = false;
 let localRetry;
 let localFailures = 0;
 let localEffects = new Map();
+let localEffectsByToken = new Map();
+let rimItemIds = new Set();
+let tokenMedia = new Map();
+let dirtyLocalTokens = new Set();
+let allLocalDirty = true;
 let previousEffects;
 let previousTokenIds;
 const intros = new Map();
@@ -100,9 +118,65 @@ function isEffectItem(item) {
     && (item.metadata?.[EFFECT_KEY] === true || item.metadata?.[ORBIT_KEY] === true);
 }
 
-function desiredBadgeMarkers() {
+function indexBadge(item) {
+  badgeMarkers.set(item.id, item);
+  if (!item.attachedTo) return;
+  let bucket = badgesByToken.get(item.attachedTo);
+  if (!bucket) {
+    bucket = new Map();
+    badgesByToken.set(item.attachedTo, bucket);
+  }
+  bucket.set(item.id, item);
+}
+
+function unindexBadge(id) {
+  const item = badgeMarkers.get(id);
+  if (!item) return;
+  badgeMarkers.delete(id);
+  if (!item.attachedTo) return;
+  const bucket = badgesByToken.get(item.attachedTo);
+  if (!bucket) return;
+  bucket.delete(id);
+  if (!bucket.size) badgesByToken.delete(item.attachedTo);
+}
+
+function indexLocalEffect(item) {
+  localEffects.set(item.id, item);
+  if (item.type === 'PATH' && RIM_IDS.has(item.metadata?.[MARKER_CONDITION_KEY])) {
+    rimItemIds.add(item.id);
+  }
+  if (!item.attachedTo) return;
+  let bucket = localEffectsByToken.get(item.attachedTo);
+  if (!bucket) {
+    bucket = new Map();
+    localEffectsByToken.set(item.attachedTo, bucket);
+  }
+  bucket.set(item.id, item);
+}
+
+function unindexLocalEffect(id) {
+  const item = localEffects.get(id);
+  if (!item) return;
+  localEffects.delete(id);
+  rimItemIds.delete(id);
+  if (!item.attachedTo) return;
+  const bucket = localEffectsByToken.get(item.attachedTo);
+  if (!bucket) return;
+  bucket.delete(id);
+  if (!bucket.size) localEffectsByToken.delete(item.attachedTo);
+}
+
+function rebuildLocalIndex(items) {
+  localEffects = new Map();
+  localEffectsByToken = new Map();
+  rimItemIds = new Set();
+  for (const item of items) indexLocalEffect(item);
+}
+
+function desiredBadgeMarkersFor(tokenIds) {
   const desired = new Map();
-  for (const token of tokens) {
+  const list = tokenIds ? [...tokenIds].map((id) => tokensById.get(id)).filter(Boolean) : tokensById.values();
+  for (const token of list) {
     for (const marker of tokenMarkers(token, sceneDpi, undefined, roomIcons)) {
       desired.set(markerKey(token.id, marker.status.id), marker);
     }
@@ -110,115 +184,169 @@ function desiredBadgeMarkers() {
   return desired;
 }
 
-function desiredLocalEffects() {
+function retainActiveMedia() {
+  const tintUrls = new Set();
+  const rimUrls = new Set();
+  const portraitUrls = new Set();
+  for (const media of tokenMedia.values()) {
+    if (media.tint) tintUrls.add(media.tint);
+    if (media.rim) rimUrls.add(media.rim);
+    if (media.portrait) portraitUrls.add(media.portrait);
+  }
+  tints.retain(tintUrls);
+  rims.retain(rimUrls);
+  portraits.retain(portraitUrls);
+}
+
+function collectLocalForToken(token, desired, now) {
+  if (!token || (!token.visible && playerRole !== 'GM') || prefs.effectMode === 'off') {
+    tokenMedia.delete(token?.id);
+    if (token?.id) rimClocks.delete(token.id);
+    return;
+  }
+
+  const effects = effectMarkers(
+    token,
+    sceneDpi,
+    (id) => intros.has(markerKey(token.id, effectId(id))),
+    prefs.effectMode,
+    undefined,
+    prefs.effectOverrides,
+  );
+  for (const marker of effects) desired.set(markerKey(token.id, marker.status.id), marker);
+
+  // A supplied still is a complete overlay, without extra VFX layers.
+  const poison = effects.some((m) => !m.still && m.effect.id === 'poisoned');
+  const fear = effects.some((m) => !m.still && m.effect.id === 'frightened');
+  const paralyzed = effects.find((m) => !m.still && m.effect.id === 'paralyzed');
+  const dead = effects.some((m) => !m.still && m.effect.id === 'dead');
+
+  if (!poison && !fear && !paralyzed && !dead) {
+    tokenMedia.delete(token.id);
+    rimClocks.delete(token.id);
+    return;
+  }
+
+  const url = token.image?.url;
+  const readable = Boolean(url && !token.image.mime?.startsWith('video/'));
+  const media = {
+    tint: readable && (poison || fear) ? url : null,
+    rim: readable && paralyzed ? url : null,
+    portrait: readable && dead ? url : null,
+  };
+  if (media.tint || media.rim || media.portrait) tokenMedia.set(token.id, media);
+  else tokenMedia.delete(token.id);
+
+  if (dead && readable) {
+    const portrait = portraits.get(url);
+    if (portrait) {
+      const layer = deadPortraitMarker(token, sceneDpi, portrait);
+      desired.set(markerKey(token.id, layer.status.id), layer);
+    }
+  }
+
+  const commands = readable && (poison || fear) ? tints.get(url) : null;
+  if (paralyzed) {
+    let bright = false;
+    if (!paralyzed.effect.staticOnly && token.visible) {
+      const intro = paralyzed.effect.intro;
+      if (rimClocks.get(token.id)?.intro !== intro) rimClocks.set(token.id, { intro, start: now });
+      bright = rimPulse(now - rimClocks.get(token.id).start, intro).bright;
+    } else {
+      rimClocks.delete(token.id);
+    }
+    const outline = readable ? rims.get(url) : null;
+    // Reserve the ellipse for video. A pending portrait keeps its lightning.
+    const layers = readable && !outline ? [] : rimMarkers(token, sceneDpi, outline, bright);
+    for (const layer of layers) desired.set(markerKey(token.id, layer.status.id), layer);
+  } else {
+    rimClocks.delete(token.id);
+  }
+
+  if (poison && commands) desired.set(markerKey(token.id, TINT_ID), tintMarker(token, sceneDpi, commands));
+  if (fear) {
+    for (const layer of fearMarkers(token, sceneDpi, commands)) {
+      desired.set(markerKey(token.id, layer.status.id), layer);
+    }
+  }
+}
+
+function desiredLocalEffectsFor(tokenIds) {
   const desired = new Map();
-  const sources = new Set();
-  const rimSources = new Set();
-  const portraitSources = new Set();
-  const activeClocks = new Set();
   clearTimeout(rimTimer);
   const now = performance.now();
+
   if (prefs.effectMode === 'off') {
-    tints.retain(sources);
-    rims.retain(rimSources);
-    portraits.retain(portraitSources);
+    tokenMedia.clear();
     rimClocks.clear();
+    retainActiveMedia();
     return desired;
   }
-  for (const token of tokens) {
-    if (!token.visible && playerRole !== 'GM') continue;
-    const effects = effectMarkers(
-      token,
-      sceneDpi,
-      (id) => intros.has(markerKey(token.id, effectId(id))),
-      prefs.effectMode, undefined, prefs.effectOverrides,
-    );
-    for (const marker of effects) desired.set(markerKey(token.id, marker.status.id), marker);
-    // A supplied still is a complete overlay, without extra VFX layers.
-    const poison = effects.some(m => !m.still && m.effect.id === 'poisoned');
-    const fear = effects.some(m => !m.still && m.effect.id === 'frightened');
-    const paralyzed = effects.find(m => !m.still && m.effect.id === 'paralyzed');
-    const dead = effects.some(m => !m.still && m.effect.id === 'dead');
-    if (!poison && !fear && !paralyzed && !dead) continue;
-    const url = token.image?.url;
-    const readable = url && !token.image.mime?.startsWith('video/');
-    if (dead && readable) {
-      portraitSources.add(url);
-      const portrait = portraits.get(url);
-      if (portrait) {
-        const layer = deadPortraitMarker(token, sceneDpi, portrait);
-        desired.set(markerKey(token.id, layer.status.id), layer);
-      }
+
+  if (!tokenIds) {
+    tokenMedia.clear();
+    const seen = new Set();
+    for (const token of tokensById.values()) {
+      seen.add(token.id);
+      collectLocalForToken(token, desired, now);
     }
-    if (readable && (poison || fear)) sources.add(url);
-    const commands = readable && (poison || fear) ? tints.get(url) : null;
-    if (paralyzed) {
-      if (readable) rimSources.add(url);
-      let bright = false;
-      if (!paralyzed.effect.staticOnly && token.visible) {
-        activeClocks.add(token.id);
-        const intro = paralyzed.effect.intro;
-        if (rimClocks.get(token.id)?.intro !== intro) rimClocks.set(token.id, {intro,start:now});
-        bright = rimPulse(now-rimClocks.get(token.id).start, intro).bright;
+    for (const id of rimClocks.keys()) if (!seen.has(id)) rimClocks.delete(id);
+  } else {
+    for (const id of tokenIds) {
+      const token = tokensById.get(id);
+      if (!token) {
+        tokenMedia.delete(id);
+        rimClocks.delete(id);
+        continue;
       }
-      const outline = readable ? rims.get(url) : null;
-      // Reserve the ellipse for video. A pending portrait keeps its lightning.
-      const layers = readable && !outline ? [] : rimMarkers(token, sceneDpi, outline, bright);
-      for (const layer of layers) {
-        desired.set(markerKey(token.id, layer.status.id), layer);
-      }
-    }
-    if (poison && commands) desired.set(markerKey(token.id, TINT_ID), tintMarker(token, sceneDpi, commands));
-    if (fear) {
-      for (const layer of fearMarkers(token, sceneDpi, commands)) {
-        desired.set(markerKey(token.id, layer.status.id), layer);
-      }
+      collectLocalForToken(token, desired, now);
     }
   }
-  tints.retain(sources);
-  rims.retain(rimSources);
-  portraits.retain(portraitSources);
-  for (const id of rimClocks.keys()) if (!activeClocks.has(id)) rimClocks.delete(id);
+
+  retainActiveMedia();
   return desired;
 }
 
 // Update only the inner highlights on each beat. Serialize writes with
 // the normal renderer so removing an effect cannot race an in-flight pulse.
 async function refreshRimPulse(version) {
-  if (!ready || version !== sceneVersion || renderingLocal || localRetry !== undefined) return;
+  if (!ready || version !== sceneVersion || renderingLocal || localRetry !== undefined || document.hidden) return;
+  if (!rimClocks.size || !rimItemIds.size) return;
   renderingLocal = true;
   try {
     const now = performance.now();
     let delay = Infinity;
     const changes = new Map();
     const items = [];
-    for (const item of localEffects.values()) {
+    for (const itemId of rimItemIds) {
+      const item = localEffects.get(itemId);
+      if (!item) continue;
       const clock = rimClocks.get(item.attachedTo);
       const id = item.metadata[MARKER_CONDITION_KEY];
       if (!clock || !RIM_IDS.has(id)) continue;
       const pulse = rimPulse(now - clock.start, clock.intro);
       delay = Math.min(delay, pulse.delay);
-      const opacity = pulseOpacity(id,pulse.bright);
+      const opacity = pulseOpacity(id, pulse.bright);
       if (item.style.strokeOpacity !== opacity) {
         items.push(item);
         changes.set(item.id, opacity);
       }
     }
     if (items.length) {
-      await OBR.scene.local.updateItems(items, drafts => {
+      await OBR.scene.local.updateItems(items, (drafts) => {
         for (const draft of drafts) draft.style.strokeOpacity = changes.get(draft.id);
       });
       if (version !== sceneVersion) return;
       for (const item of items) {
-        const style = {...item.style,strokeOpacity:changes.get(item.id)};
-        localEffects.set(item.id, {...item,style});
+        const style = { ...item.style, strokeOpacity: changes.get(item.id) };
+        indexLocalEffect({ ...item, style });
       }
     }
-    if (Number.isFinite(delay)) {
-      rimTimer = setTimeout(refreshRimPulse, Math.max(8,Math.ceil(delay+now-performance.now())), version);
+    if (Number.isFinite(delay) && !document.hidden) {
+      rimTimer = setTimeout(refreshRimPulse, Math.max(8, Math.ceil(delay + now - performance.now())), version);
     }
   } catch (error) {
-    retryLocalEffects(version,error);
+    retryLocalEffects(version, error);
   } finally {
     renderingLocal = false;
     if (requestedLocal && ready) renderLocalSoon();
@@ -233,6 +361,7 @@ function renderBadgesSoon() {
 
 function retryBadges(version, error) {
   report(error);
+  allBadgesDirty = true;
   if (version !== sceneVersion || !ready || !canWriteMarkers || badgeFailures >= 3) return;
   const delay = 250 * 2 ** badgeFailures++;
   const retry = setTimeout(async () => {
@@ -260,12 +389,22 @@ async function renderBadges() {
       requestedBadges = false;
       version = sceneVersion;
       const revision = itemsRevision;
-      const desired = desiredBadgeMarkers();
+      const fullScan = allBadgesDirty;
+      const scope = fullScan ? null : new Set(dirtyBadgeTokens);
+      allBadgesDirty = false;
+      dirtyBadgeTokens.clear();
+
+      const desired = desiredBadgeMarkersFor(scope);
       const removed = [...legacySharedEffects];
       const updates = new Map();
       const changedItems = [];
 
-      for (const item of [...badgeMarkers.values()].sort((a, b) => a.id.localeCompare(b.id))) {
+      const existingItems = fullScan
+        ? [...badgeMarkers.values()]
+        : [...scope].flatMap((id) => [...(badgesByToken.get(id)?.values() ?? [])]);
+      existingItems.sort((a, b) => a.id.localeCompare(b.id));
+
+      for (const item of existingItems) {
         const key = markerKey(item.attachedTo, item.metadata[MARKER_CONDITION_KEY]);
         const next = desired.get(key);
         if (!next) {
@@ -283,6 +422,8 @@ async function renderBadges() {
       const added = await Promise.all([...desired.values()].map(markerItem));
       if (version !== sceneVersion || !ready || !canWriteMarkers) continue;
       if (revision !== itemsRevision) {
+        if (fullScan) allBadgesDirty = true;
+        else for (const id of scope) dirtyBadgeTokens.add(id);
         requestedBadges = true;
         continue;
       }
@@ -302,17 +443,23 @@ async function renderBadges() {
       }
       if (version !== sceneVersion || !ready || !canWriteMarkers) continue;
       if (revision !== itemsRevision) {
+        if (fullScan) allBadgesDirty = true;
+        else for (const id of scope) dirtyBadgeTokens.add(id);
         requestedBadges = true;
         continue;
       }
       for (const id of removed) {
-        badgeMarkers.delete(id);
+        unindexBadge(id);
         legacySharedEffects.delete(id);
       }
       for (const [id, changes] of updates) {
-        if (badgeMarkers.has(id)) badgeMarkers.set(id, { ...badgeMarkers.get(id), ...changes });
+        const prev = badgeMarkers.get(id);
+        if (prev) {
+          unindexBadge(id);
+          indexBadge({ ...prev, ...changes });
+        }
       }
-      for (const item of added) badgeMarkers.set(item.id, item);
+      for (const item of added) indexBadge(item);
       badgeFailures = 0;
     }
   } catch (error) {
@@ -331,6 +478,7 @@ function renderLocalSoon() {
 
 function retryLocalEffects(version, error) {
   report(error);
+  allLocalDirty = true;
   if (version !== sceneVersion || !ready || localFailures >= 3) return;
   const delay = 250 * 2 ** localFailures++;
   const retry = setTimeout(async () => {
@@ -338,9 +486,8 @@ function retryLocalEffects(version, error) {
       const local = await OBR.scene.local.getItems();
       if (localRetry !== retry || version !== sceneVersion || !ready) return;
       localRetry = undefined;
-      localEffects = new Map(local
-        .filter((item) => isEffectItem(item) && typeof item.metadata?.[MARKER_CONDITION_KEY] === 'string')
-        .map((item) => [item.id, item]));
+      rebuildLocalIndex(local.filter((item) => isEffectItem(item) && typeof item.metadata?.[MARKER_CONDITION_KEY] === 'string'));
+      allLocalDirty = true;
       renderLocalSoon();
     } catch (err) {
       if (localRetry !== retry || version !== sceneVersion || !ready) return;
@@ -360,7 +507,12 @@ async function renderLocalEffects() {
       version = sceneVersion;
       const revision = itemsRevision;
       const modeRevision = effectRevision;
-      const desired = desiredLocalEffects();
+      const fullScan = allLocalDirty;
+      const scope = fullScan ? null : new Set(dirtyLocalTokens);
+      allLocalDirty = false;
+      dirtyLocalTokens.clear();
+
+      const desired = desiredLocalEffectsFor(scope);
       const startingIntros = [...desired]
         // An underlay follows the main marker's clock, never a second timer.
         .filter(([key, { effect, underlay }]) => effect?.intro && !underlay && !intros.get(key)?.timer)
@@ -370,7 +522,12 @@ async function renderLocalEffects() {
       const updates = new Map();
       const changedItems = [];
 
-      for (const item of [...localEffects.values()].sort((a, b) => a.id.localeCompare(b.id))) {
+      const existingItems = fullScan
+        ? [...localEffects.values()]
+        : [...scope].flatMap((id) => [...(localEffectsByToken.get(id)?.values() ?? [])]);
+      existingItems.sort((a, b) => a.id.localeCompare(b.id));
+
+      for (const item of existingItems) {
         const key = markerKey(item.attachedTo, item.metadata[MARKER_CONDITION_KEY]);
         const next = desired.get(key);
         if (!next) {
@@ -388,6 +545,8 @@ async function renderLocalEffects() {
       const added = await Promise.all([...desired.values()].map(markerItem));
       if (version !== sceneVersion || !ready) continue;
       if (revision !== itemsRevision || modeRevision !== effectRevision) {
+        if (fullScan) allLocalDirty = true;
+        else for (const id of scope) dirtyLocalTokens.add(id);
         requestedLocal = true;
         continue;
       }
@@ -407,23 +566,33 @@ async function renderLocalEffects() {
       }
       if (version !== sceneVersion || !ready) continue;
 
-      for (const id of removed) localEffects.delete(id);
+      for (const id of removed) unindexLocalEffect(id);
       for (const [id, changes] of updates) {
-        if (localEffects.has(id)) localEffects.set(id, { ...localEffects.get(id), ...changes });
+        const prev = localEffects.get(id);
+        if (prev) {
+          unindexLocalEffect(id);
+          indexLocalEffect({ ...prev, ...changes });
+        }
       }
-      for (const item of added) localEffects.set(item.id, item);
+      for (const item of added) indexLocalEffect(item);
 
       for (const { key, entry, duration } of startingIntros) {
         if (intros.get(key) !== entry) continue;
+        const tokenId = key.slice(0, key.indexOf('/'));
         entry.timer = setTimeout(() => {
           intros.delete(key);
+          dirtyLocalTokens.add(tokenId);
           renderLocalSoon();
         }, duration);
       }
       localFailures = 0;
-      if (rimClocks.size) rimTimer = setTimeout(refreshRimPulse, 8, version);
+      if (rimClocks.size && rimItemIds.size && !document.hidden) {
+        rimTimer = setTimeout(refreshRimPulse, 8, version);
+      }
 
       if (revision !== itemsRevision || modeRevision !== effectRevision) {
+        if (fullScan) allLocalDirty = true;
+        else for (const id of scope) dirtyLocalTokens.add(id);
         requestedLocal = true;
       }
     }
@@ -435,7 +604,7 @@ async function renderLocalEffects() {
   }
 }
 
-// The SDK can send fresh objects for an unchanged snapshot.
+// The SDK can send fresh cloned objects for an unchanged snapshot.
 function sameGeometry(a, b) {
   return a === b || Boolean(a && b && a.id === b.id
     && a.position?.x === b.position?.x && a.position?.y === b.position?.y
@@ -445,39 +614,138 @@ function sameGeometry(a, b) {
     && a.grid?.offset?.y === b.grid?.offset?.y);
 }
 
+function sameRawStatuses(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b)) return !a?.length && !b?.length;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]?.id !== b[i]?.id || a[i]?.level !== b[i]?.level) return false;
+  }
+  return true;
+}
+
 function sameMarkerInputs(a, b) {
-  return a === b || (sameGeometry(a, b) && a.image?.url === b.image?.url && a.image?.mime === b.image?.mime
+  return a === b || (sameGeometry(a, b)
+    && a.image?.url === b.image?.url && a.image?.mime === b.image?.mime
     && a.visible === b.visible && a.zIndex === b.zIndex
-    && JSON.stringify(a.metadata?.[STATUS_KEY]) === JSON.stringify(b.metadata?.[STATUS_KEY]));
+    && sameRawStatuses(a.metadata?.[STATUS_KEY], b.metadata?.[STATUS_KEY]));
+}
+
+function sameBehavior(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameBadgeSnapshot(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.id === b.id && a.attachedTo === b.attachedTo && a.layer === b.layer
+    && a.name === b.name && a.description === b.description
+    && a.visible === b.visible && a.locked === b.locked && a.zIndex === b.zIndex
+    && a.rotation === b.rotation
+    && Boolean(a.disableHit) === Boolean(b.disableHit)
+    && Boolean(a.disableAutoZIndex) === Boolean(b.disableAutoZIndex)
+    && a.position?.x === b.position?.x && a.position?.y === b.position?.y
+    && a.scale?.x === b.scale?.x && a.scale?.y === b.scale?.y
+    && a.image?.url === b.image?.url && a.image?.mime === b.image?.mime
+    && a.image?.width === b.image?.width && a.image?.height === b.image?.height
+    && a.grid?.dpi === b.grid?.dpi && a.grid?.offset?.x === b.grid?.offset?.x
+    && a.grid?.offset?.y === b.grid?.offset?.y
+    && a.metadata?.[MARKER_CONDITION_KEY] === b.metadata?.[MARKER_CONDITION_KEY]
+    && sameBehavior(a.disableAttachmentBehavior, b.disableAttachmentBehavior);
 }
 
 function receiveItems(items) {
   const previous = selectedToken();
-  const nextTokens = [];
-  const badges = new Map();
-  const legacy = new Set();
+  const nextTokensById = new Map();
+  const nextBadges = new Map();
+  const nextBadgesByToken = new Map();
+  const nextLegacy = new Set();
+
   for (const item of items) {
-    if (isToken(item)) nextTokens.push(item);
-    else if (isSharedBadgeItem(item)) badges.set(item.id, item);
-    else if (isEffectItem(item)) legacy.add(item.id);
+    if (isToken(item)) {
+      nextTokensById.set(item.id, item);
+    } else if (isSharedBadgeItem(item)) {
+      nextBadges.set(item.id, item);
+      if (item.attachedTo) {
+        let bucket = nextBadgesByToken.get(item.attachedTo);
+        if (!bucket) {
+          bucket = new Map();
+          nextBadgesByToken.set(item.attachedTo, bucket);
+        }
+        bucket.set(item.id, item);
+      }
+    } else if (isEffectItem(item)) {
+      nextLegacy.add(item.id);
+    }
   }
-  const tokensChanged = tokens.length !== nextTokens.length || nextTokens.some((t, i) => !sameMarkerInputs(t, tokens[i]));
-  const badgesChanged = badges.size !== badgeMarkers.size || legacy.size !== legacySharedEffects.size
-    || [...badges].some(([id, item]) => badgeMarkers.get(id) !== item
-      && JSON.stringify(badgeMarkers.get(id)) !== JSON.stringify(item))
-    || [...legacy].some(id => !legacySharedEffects.has(id));
+
+  let tokensChanged = false;
+  let badgesChanged = nextLegacy.size !== legacySharedEffects.size;
+  if (!badgesChanged) {
+    for (const id of nextLegacy) {
+      if (!legacySharedEffects.has(id)) {
+        badgesChanged = true;
+        break;
+      }
+    }
+  }
+
+  // Detect added or modified tokens without index-order false positives.
+  for (const [id, token] of nextTokensById) {
+    const prev = tokensById.get(id);
+    if (!prev || !sameMarkerInputs(prev, token)) {
+      tokensChanged = true;
+      dirtyBadgeTokens.add(id);
+      dirtyLocalTokens.add(id);
+    }
+  }
+  for (const id of tokensById.keys()) {
+    if (!nextTokensById.has(id)) {
+      tokensChanged = true;
+      dirtyBadgeTokens.add(id);
+      dirtyLocalTokens.add(id);
+    }
+  }
+
+  // Detect added, removed, or modified shared badges without JSON.stringify.
+  for (const [id, badge] of nextBadges) {
+    const prev = badgeMarkers.get(id);
+    if (!prev || !sameBadgeSnapshot(prev, badge)) {
+      badgesChanged = true;
+      if (badge.attachedTo) dirtyBadgeTokens.add(badge.attachedTo);
+      else allBadgesDirty = true;
+      if (prev?.attachedTo && prev.attachedTo !== badge.attachedTo) {
+        dirtyBadgeTokens.add(prev.attachedTo);
+      }
+    }
+  }
+  for (const [id, prev] of badgeMarkers) {
+    if (!nextBadges.has(id)) {
+      badgesChanged = true;
+      if (prev.attachedTo) dirtyBadgeTokens.add(prev.attachedTo);
+      else allBadgesDirty = true;
+    }
+  }
+
   if (ready && !tokensChanged && !badgesChanged) {
-    tokens = nextTokens;
+    tokensById = nextTokensById;
     return;
   }
+
   itemsRevision++;
-  tokens = nextTokens;
-  badgeMarkers = badges;
-  legacySharedEffects = legacy;
+  tokensById = nextTokensById;
+  badgeMarkers = nextBadges;
+  badgesByToken = nextBadgesByToken;
+  legacySharedEffects = nextLegacy;
+
   if (!tokensChanged) {
     renderBadgesSoon();
     return;
   }
+
   const selected = selectedToken();
   if (!sameGeometry(selected, previous)) {
     boundsRevision++;
@@ -485,12 +753,13 @@ function receiveItems(items) {
     void positionQuickButton();
   }
 
-  const visibleTokens = tokens.filter((token) => token.visible || playerRole === 'GM');
-  const currentTokenIds = new Set(visibleTokens.map((token) => token.id));
+  const currentTokenIds = new Set();
   const activeIntroEffects = [];
   const effectKeys = new Set();
 
-  for (const token of visibleTokens) {
+  for (const token of tokensById.values()) {
+    if (!token.visible && playerRole !== 'GM') continue;
+    currentTokenIds.add(token.id);
     for (const { id } of statusesOf(token)) {
       if (!statusEffects.get(id)?.intro) continue;
       const key = markerKey(token.id, effectId(id));
@@ -513,6 +782,7 @@ function receiveItems(items) {
     for (const { tokenId, key, id } of activeIntroEffects) {
       if (previousTokenIds.has(tokenId) && !previousEffects.has(key)) {
         intros.set(key, { id });
+        dirtyLocalTokens.add(tokenId);
       }
     }
   }
@@ -523,10 +793,19 @@ function receiveItems(items) {
   renderLocalSoon();
 }
 
+function sameOverrides(a, b) {
+  if (a === b) return true;
+  const keysA = Object.keys(a ?? {});
+  const keysB = Object.keys(b ?? {});
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) if (a[key] !== b[key]) return false;
+  return true;
+}
+
 function applyPreferences(next) {
   const clean = sanitizePreferences(next);
   const changed = clean.effectMode !== prefs.effectMode
-    || JSON.stringify(clean.effectOverrides) !== JSON.stringify(prefs.effectOverrides);
+    || !sameOverrides(clean.effectOverrides, prefs.effectOverrides);
   prefs = clean;
   if (!changed) return;
   effectRevision++;
@@ -535,6 +814,7 @@ function applyPreferences(next) {
     clearTimeout(entry.timer);
     intros.delete(key);
   }
+  allLocalDirty = true;
   renderLocalSoon();
 }
 
@@ -562,15 +842,22 @@ async function loadScene(active) {
   void showDetails();
   void positionQuickButton();
   badgeMarkers = new Map();
+  badgesByToken = new Map();
+  dirtyBadgeTokens.clear();
+  allBadgesDirty = true;
   legacySharedEffects = new Set();
-  localEffects = new Map();
+  rebuildLocalIndex([]);
+  tokenMedia.clear();
+  dirtyLocalTokens.clear();
+  allLocalDirty = true;
 
+  // Retain completed LRU entries across scene switches while cancelling pending retries.
   tints.retain(new Set());
   rims.retain(new Set());
   portraits.retain(new Set());
   clearTimeout(rimTimer);
   rimClocks.clear();
-  tokens = [];
+  tokensById = new Map();
   if (!active) {
     sceneLoadFailures = 0;
     return;
@@ -590,14 +877,14 @@ async function loadScene(active) {
     if (version !== sceneVersion) return;
 
     const obsoleteIds = new Set(obsoleteLocal.map((item) => item.id));
-    localEffects = new Map(local
-      .filter((item) => !obsoleteIds.has(item.id) && isEffectItem(item)
-        && typeof item.metadata?.[MARKER_CONDITION_KEY] === 'string')
-      .map((item) => [item.id, item]));
+    rebuildLocalIndex(local.filter((item) => !obsoleteIds.has(item.id) && isEffectItem(item)
+      && typeof item.metadata?.[MARKER_CONDITION_KEY] === 'string'));
 
     sceneDpi = dpi;
     sceneLoadFailures = 0;
     ready = true;
+    allBadgesDirty = true;
+    allLocalDirty = true;
     if (itemsRevision === revision) receiveItems(items);
     else {
       renderBadgesSoon();
@@ -617,7 +904,8 @@ async function loadScene(active) {
 
 function selectedToken() {
   if (!ready || !selectedId) return undefined;
-  return tokens.find((token) => token.id === selectedId && (token.visible || playerRole === 'GM'));
+  const token = tokensById.get(selectedId);
+  return token && (token.visible || playerRole === 'GM') ? token : undefined;
 }
 
 async function quickButtonPosition(token) {
@@ -710,7 +998,7 @@ async function openPanel(tokenIds, anchor) {
 function markerDetails(id) {
   const item = badgeMarkers.get(id);
   if (!item || (!item.visible && playerRole !== 'GM') || !item.grid?.dpi) return undefined;
-  const token = tokens.find((entry) => entry.id === item.attachedTo);
+  const token = tokensById.get(item.attachedTo);
   const status = statusesOf(token).find(({ id: statusId }) => statusId === item.metadata[MARKER_CONDITION_KEY]);
   if (!token || (!token.visible && playerRole !== 'GM') || !status) return undefined;
   return { id, status, token: token.id, position: item.position, size: sceneDpi * item.image.width / item.grid.dpi };
@@ -776,8 +1064,10 @@ function updateMarkerWriter() {
     player.role === 'GM' && player.connectionId < connectionId);
   if (Boolean(writer) === canWriteMarkers) return;
   canWriteMarkers = Boolean(writer);
-  if (canWriteMarkers) renderBadgesSoon();
-  else {
+  if (canWriteMarkers) {
+    allBadgesDirty = true;
+    renderBadgesSoon();
+  } else {
     clearTimeout(badgeRetry);
     badgeRetry = undefined;
     badgeFailures = 0;
@@ -785,26 +1075,43 @@ function updateMarkerWriter() {
 }
 
 async function register() {
-  void watchRoomIcons(OBR.room, layout => {
+  void watchRoomIcons(OBR.room, (layout) => {
     roomIcons = layout;
     iconsReady = true;
+    allBadgesDirty = true;
     renderBadgesSoon();
-  }).catch(error => {
+  }).catch((error) => {
     report(error);
     // A missing room snapshot must not disable status badges.
     iconsReady = true;
+    allBadgesDirty = true;
     renderBadgesSoon();
   });
+
   const refreshPreviews = registerEdits((tokenId, conditionId) => {
-    const gms = party.filter(p => p.role === 'GM').map(p => p.connectionId);
+    const gms = party.filter((p) => p.role === 'GM').map((p) => p.connectionId);
     if (playerRole === 'GM' && connectionId) gms.push(connectionId);
-    const token = tokenId && tokens.find(t => t.id === tokenId && (t.visible || playerRole === 'GM'));
-    const hasBadge = token && [...badgeMarkers.values()].some(item =>
-      item.attachedTo === tokenId && item.metadata[MARKER_CONDITION_KEY] === conditionId);
-    return { ready, version: sceneVersion, self: connectionId, party, leader: gms.sort()[0],
-      token, dpi: sceneDpi, hasBadge, roomIcons, iconsReady };
+    const rawToken = tokenId ? tokensById.get(tokenId) : undefined;
+    const token = rawToken && (rawToken.visible || playerRole === 'GM') ? rawToken : undefined;
+    const bucket = token && badgesByToken.get(tokenId);
+    let hasBadge = false;
+    if (bucket) {
+      for (const item of bucket.values()) {
+        if (item.metadata[MARKER_CONDITION_KEY] === conditionId) {
+          hasBadge = true;
+          break;
+        }
+      }
+    }
+    return {
+      ready, version: sceneVersion, self: connectionId, party, leader: gms.sort()[0],
+      token, dpi: sceneDpi, hasBadge, roomIcons, iconsReady,
+      role: playerRole, permissions: roomPermissions, permissionsReady,
+    };
   });
+
   let receivedRole = false;
+  let receivedPermissions = false;
   let receivedParty = false;
   let receivedReady = false;
 
@@ -816,7 +1123,7 @@ async function register() {
       filter: { min: 1, every: [{ key: 'type', value: 'IMAGE' }], some: [{ key: 'layer', value: layer }] },
     })),
     onClick: (context, elementId) => {
-      const ids = context.items.filter(isToken).map(item => item.id);
+      const ids = context.items.filter(isToken).map((item) => item.id);
       if (!ids.length) return;
       void openPanel(ids, { anchorElementId: elementId }).catch(report);
     },
@@ -853,11 +1160,21 @@ async function register() {
   // The SDK only exposes viewport reads, so check while a token is selected and the tab is visible.
   function pollViewport() {
     if (!document.hidden && (selectedId || quickButton)) void positionQuickButton();
-    setTimeout(pollViewport, idleChecks >= 5 ? 650 : 250);
+    const interval = idleChecks >= 15 ? 1200 : idleChecks >= 5 ? 650 : 250;
+    setTimeout(pollViewport, interval);
   }
   pollViewport();
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) void positionQuickButton();
+    if (document.hidden) {
+      clearTimeout(rimTimer);
+      return;
+    }
+    idleChecks = 0;
+    void positionQuickButton();
+    if (ready && rimClocks.size && rimItemIds.size) {
+      clearTimeout(rimTimer);
+      rimTimer = setTimeout(refreshRimPulse, 8, sceneVersion);
+    }
   });
 
   OBR.scene.items.onChange((items) => {
@@ -872,8 +1189,16 @@ async function register() {
     latestSelection = player.selection;
     selectionRevision++;
     updateMarkerWriter();
-    if (roleChanged) renderLocalSoon();
+    if (roleChanged) {
+      allLocalDirty = true;
+      renderLocalSoon();
+    }
     showSelection(player.selection);
+  });
+  OBR.room.onPermissionsChange((permissions) => {
+    receivedPermissions = true;
+    roomPermissions = permissions;
+    permissionsReady = true;
   });
   OBR.party.onChange((players) => {
     receivedParty = true;
@@ -891,20 +1216,32 @@ async function register() {
       boundsRevision++;
       idleChecks = 0;
       void positionQuickButton();
+      allBadgesDirty = true;
+      allLocalDirty = true;
       renderBadgesSoon();
       renderLocalSoon();
     }
   });
 
-  const [role, connection, players] = await Promise.all([
-    OBR.player.getRole(), OBR.player.getConnectionId(), OBR.party.getPlayers(),
+  const [role, initialPermissions, connection, players] = await Promise.all([
+    OBR.player.getRole(),
+    OBR.room.getPermissions(),
+    OBR.player.getConnectionId(),
+    OBR.party.getPlayers(),
   ]);
   const roleChanged = !receivedRole && playerRole !== role;
   if (!receivedRole) playerRole = role;
+  if (!receivedPermissions) {
+    roomPermissions = initialPermissions;
+    permissionsReady = true;
+  }
   connectionId = connection;
   if (!receivedParty) party = players;
   updateMarkerWriter();
-  if (roleChanged) renderLocalSoon();
+  if (roleChanged) {
+    allLocalDirty = true;
+    renderLocalSoon();
+  }
   if (!receivedReady) await loadScene(await OBR.scene.isReady());
 }
 

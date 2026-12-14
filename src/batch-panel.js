@@ -29,7 +29,7 @@ export function renderGroup(group) {
   if (!board) return;
   board.innerHTML = group.visible.map((token, index) => {
     const entries = statusesOf(token);
-    const images = entries.map(s => `<span title="${escapeAttr(byId.get(s.id).name)}">${badge(s.id, s)}</span>`);
+    const images = entries.map((s) => `<span title="${escapeAttr(byId.get(s.id).name)}">${badge(s.id, s)}</span>`);
     return `<div class="member"><b>โทเคน ${index + 1}</b>
       <small>${editable.includes(token) ? 'แก้ไขได้' : 'อ่านอย่างเดียว'}</small>
       <div>${images.join('') || 'ไม่มีสถานะ'}</div></div>`;
@@ -38,7 +38,7 @@ export function renderGroup(group) {
 
 // Keep a single five-second undo for the newest group action. Completion
 // order across different tokens need not match the order of clicks.
-export function batchPanel(getGroup, submit, announce) {
+export function batchPanel(getGroup, submit, announce, submitBatch) {
   const dialog = document.querySelector('#confirm-clear');
   let pendingClear;
   let sequence = 0;
@@ -58,16 +58,29 @@ export function batchPanel(getGroup, submit, announce) {
     if (!tasks.length || !getGroup()) return;
     reset();
     const request = sequence;
-    const editable = new Set(getGroup().editable.map(t => t.id));
-    const results = await Promise.all(tasks.map(async task => {
-      if (!editable.has(task.tokenId)) return task;
+    const editable = new Set(getGroup().editable.map((t) => t.id));
+    const runnable = tasks.filter((task) => editable.has(task.tokenId));
+    let results;
+    if (submitBatch && runnable.length > 1) {
       try {
-        return { ...task, reply: await submit(task.change, task.tokenId) };
+        const batchResults = await submitBatch(runnable);
+        const byTask = new Map(runnable.map((task, idx) => [task, batchResults[idx] ?? task]));
+        results = tasks.map((task) => byTask.get(task) ?? task);
       } catch (error) {
-        console.warn('Condition Rings batch', task.tokenId, error);
-        return task;
+        console.warn('Condition Rings batch', error);
+        results = tasks;
       }
-    }));
+    } else {
+      results = await Promise.all(tasks.map(async (task) => {
+        if (!editable.has(task.tokenId)) return task;
+        try {
+          return { ...task, reply: await submit(task.change, task.tokenId) };
+        } catch (error) {
+          console.warn('Condition Rings batch', task.tokenId, error);
+          return task;
+        }
+      }));
+    }
     if (sequence !== request) return;
     let changed = 0, skipped = 0;
     for (const { change, reply } of results) {

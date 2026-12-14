@@ -3,6 +3,8 @@ import { tokenCircle } from './model.js';
 
 // Local-only portrait. Keep the stamp and other attachment colors untouched.
 export const deadFilter = 'grayscale(1) brightness(0.78)';
+const MAX_PORTRAIT_DIM = 512;
+
 export async function readDeadPortrait(url) {
   const image = new Image();
   image.crossOrigin = 'anonymous';
@@ -10,13 +12,13 @@ export async function readDeadPortrait(url) {
   image.src = url;
   await image.decode();
   const canvas = document.createElement('canvas');
-  const ratio = Math.min(1, 1024 / Math.max(image.naturalWidth, image.naturalHeight));
+  const ratio = Math.min(1, MAX_PORTRAIT_DIM / Math.max(image.naturalWidth, image.naturalHeight));
   const width = canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
   const height = canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
   const ctx = canvas.getContext('2d');
   ctx.filter = deadFilter;
   ctx.drawImage(image, 0, 0, width, height);
-  const data = canvas.toDataURL('image/webp', .94);
+  const data = canvas.toDataURL('image/webp', .82);
   return { width, height, url: data, mime: data.startsWith('data:image/webp') ? 'image/webp' : 'image/png' };
 }
 

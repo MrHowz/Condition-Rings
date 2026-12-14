@@ -68,11 +68,33 @@ export async function readOutline(url) {
   return traceAlpha(c.getImageData(0,0,RESOLUTION,RESOLUTION).data,RESOLUTION);
 }
 
-// Decoding is asynchronous and never blocks the status animation. Retain
-// outlines only for sources still in use on the current client.
-export function tintCache(refresh, read=readOutline, retry){
+// Decoding is asynchronous and never blocks the status animation. Optional
+// concurrency throttling keeps large scene loads responsive, while optional
+// LRU retention avoids re-tracing portraits across scene switches.
+export function tintCache(refresh, read=readOutline, options){
   const cache=new Map();
+  const retry = options?.delays ? options : null;
+  const maxCompleted = options?.maxCompleted ?? 0;
+  const concurrency = options?.concurrency ?? Infinity;
+  const queue = [];
+  let activeLoads = 0;
+
+  function drain() {
+    while (activeLoads < concurrency && queue.length) {
+      const next = queue.shift();
+      if (cache.get(next.url) !== next.entry) continue;
+      void load(next.url, next.entry);
+    }
+  }
+
+  function schedule(url, entry) {
+    if (cache.get(url) !== entry) return;
+    if (activeLoads < concurrency) void load(url, entry);
+    else queue.push({ url, entry });
+  }
+
   async function load(url,entry){
+    activeLoads++;
     let commands;
     try {
       const reading=read(url);
@@ -81,31 +103,55 @@ export function tintCache(refresh, read=readOutline, retry){
       ]) : await reading;
     } catch {
       // Image may be temporarily unavailable or blocked by CORS.
+    } finally {
+      activeLoads--;
     }
-    if(cache.get(url)!==entry) return;
+    if(cache.get(url)!==entry) {
+      drain();
+      return;
+    }
     clearTimeout(entry.timer);
     if(commands){
       entry.commands=commands;
       refresh();
     } else if(retry){
       const delay=retry.delays[Math.min(entry.failures++,retry.delays.length-1)];
-      entry.timer=setTimeout(()=>load(url,entry),delay);
+      entry.timer=setTimeout(()=>schedule(url,entry),delay);
     }
+    if (queue.length && Number.isFinite(concurrency)) setTimeout(drain, 0);
+    else drain();
   }
+
   return {
     retain(urls){
-      for(const [url,entry] of cache) if(!urls.has(url)){
-        clearTimeout(entry.timer);
-        cache.delete(url);
+      const inactiveCompleted = [];
+      for(const [url,entry] of cache) {
+        if(urls.has(url)) continue;
+        if(!entry.commands || maxCompleted <= 0) {
+          clearTimeout(entry.timer);
+          cache.delete(url);
+        } else {
+          inactiveCompleted.push(url);
+        }
+      }
+      if (maxCompleted > 0 && inactiveCompleted.length > maxCompleted) {
+        const overflow = inactiveCompleted.length - maxCompleted;
+        for (let i = 0; i < overflow; i++) cache.delete(inactiveCompleted[i]);
       }
     },
     get(url){
-      if(!cache.has(url)){
-        const entry={commands:null,failures:0};
-        cache.set(url,entry);
-        void load(url,entry);
+      const existing = cache.get(url);
+      if(existing){
+        if (maxCompleted > 0) {
+          cache.delete(url);
+          cache.set(url, existing);
+        }
+        return existing.commands;
       }
-      return cache.get(url).commands;
+      const entry={commands:null,failures:0};
+      cache.set(url,entry);
+      schedule(url,entry);
+      return null;
     },
   };
 }
