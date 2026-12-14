@@ -45,7 +45,6 @@ let selectionRevision = 0;
 let canCleanShared = false;
 let playerRole;
 let connectionId;
-let party = [];
 let sceneVersion = 0;
 let sceneLoadRetry;
 let sceneLoadFailures = 0;
@@ -949,11 +948,10 @@ function showSelection(selection) {
 }
 
 function updateSharedCleaner() {
-  // Only one connected GM deletes legacy shared items, even with multiple GM windows open.
-  const writer = playerRole === 'GM' && connectionId && !party.some((player) =>
-    player.role === 'GM' && player.connectionId < connectionId);
-  if (Boolean(writer) === canCleanShared) return;
-  canCleanShared = Boolean(writer);
+  // Any connected GM cleans up legacy shared badges/effects from older versions.
+  const writer = playerRole === 'GM';
+  if (writer === canCleanShared) return;
+  canCleanShared = writer;
   if (canCleanShared) {
     if (legacySharedItems.size) cleanSharedSoon();
   } else {
@@ -966,14 +964,9 @@ function updateSharedCleaner() {
 async function register() {
   personalIcons = readIcons(OBR.player.id);
 
-  const syncPeers = registerEdits(() => {
-    const gms = party.filter((p) => p.role === 'GM').map((p) => p.connectionId);
-    if (playerRole === 'GM' && connectionId) gms.push(connectionId);
-    return {
-      ready, version: sceneVersion, self: connectionId, party, gms: [...new Set(gms)].sort(),
-      role: playerRole,
-    };
-  }, (ops, results) => {
+  registerEdits(() => ({
+    ready, version: sceneVersion, self: connectionId, role: playerRole,
+  }), (ops, results) => {
     if (!ready || prefs.effectMode === 'off') return;
     const player = { id: OBR.player.id, role: playerRole };
     const eligible = ops.filter(op =>
@@ -983,7 +976,6 @@ async function register() {
   });
 
   let receivedRole = false;
-  let receivedParty = false;
   let receivedReady = false;
 
   void OBR.contextMenu.create({
@@ -1074,12 +1066,6 @@ async function register() {
     }
     showSelection(player.selection);
   });
-  OBR.party.onChange((players) => {
-    receivedParty = true;
-    party = players;
-    updateSharedCleaner();
-    syncPeers();
-  });
   OBR.scene.onReadyChange((active) => {
     receivedReady = true;
     void loadScene(active);
@@ -1095,17 +1081,14 @@ async function register() {
     }
   });
 
-  const [role, connection, players] = await Promise.all([
+  const [role, connection] = await Promise.all([
     OBR.player.getRole(),
     OBR.player.getConnectionId(),
-    OBR.party.getPlayers(),
   ]);
   const roleChanged = !receivedRole && playerRole !== role;
   if (!receivedRole) playerRole = role;
   connectionId = connection;
-  if (!receivedParty) party = players;
   updateSharedCleaner();
-  syncPeers();
   if (roleChanged) {
     allLocalDirty = true;
     renderLocalSoon();
