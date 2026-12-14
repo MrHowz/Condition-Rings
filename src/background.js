@@ -14,7 +14,7 @@ import { effectiveMode, statusEffects } from './status-effects.js';
 
 import { fearMarkers, FEAR_TINT_IDS } from './fear-tint.js';
 import { tintCache, tintMarker, TINT_ID } from './poison-tint.js';
-import { rimCache, rimMarkers, rimPulse, pulseOpacity, RIM_IDS } from './paralyzed-rim.js';
+import { rimCache, rimMarkers, rimPulse, pulseOpacity, RIM_IDS, PULSE_IDS } from './paralyzed-rim.js';
 
 import { deadPortraitMarker, readDeadPortrait } from './dead-portrait.js';
 
@@ -28,7 +28,9 @@ const triggerMediaLocal = (kind) => (url) => {
 const portraits = tintCache(triggerMediaLocal('portrait'), readDeadPortrait, {
   timeoutMs: 10000, delays: [500, 2000, 15000, 60000], maxCompleted: 48, concurrency: 2,
 });
-const tints = tintCache(triggerMediaLocal('tint'), undefined, { maxCompleted: 48, concurrency: 2 });
+const tints = tintCache(triggerMediaLocal('tint'), undefined, {
+  maxCompleted: 48, concurrency: 2, delays: [1500, 10000, 60000],
+});
 const rims = rimCache(triggerMediaLocal('rim'), undefined, { maxCompleted: 48, concurrency: 2 });
 const rimClocks = new Map();
 let rimTimer;
@@ -144,7 +146,7 @@ function unindexBadge(id) {
 
 function indexLocalEffect(item) {
   localEffects.set(item.id, item);
-  if (item.type === 'PATH' && RIM_IDS.has(item.metadata?.[MARKER_CONDITION_KEY])) {
+  if (item.type === 'PATH' && PULSE_IDS.has(item.metadata?.[MARKER_CONDITION_KEY])) {
     rimItemIds.add(item.id);
   }
   if (!item.attachedTo) return;
@@ -321,14 +323,19 @@ async function refreshRimPulse(version) {
     let delay = Infinity;
     const changes = new Map();
     const items = [];
+    const pulses = new Map();
     for (const itemId of rimItemIds) {
       const item = localEffects.get(itemId);
       if (!item) continue;
       const clock = rimClocks.get(item.attachedTo);
       const id = item.metadata[MARKER_CONDITION_KEY];
-      if (!clock || !RIM_IDS.has(id)) continue;
-      const pulse = rimPulse(now - clock.start, clock.intro);
-      delay = Math.min(delay, pulse.delay);
+      if (!clock) continue;
+      let pulse = pulses.get(clock);
+      if (!pulse) {
+        pulse = rimPulse(now - clock.start, clock.intro);
+        pulses.set(clock, pulse);
+        delay = Math.min(delay, pulse.delay);
+      }
       const opacity = pulseOpacity(id, pulse.bright);
       if (item.style.strokeOpacity !== opacity) {
         items.push(item);
@@ -374,7 +381,9 @@ function retryBadges(version, error) {
       if (badgeRetry !== retry || version !== sceneVersion || !ready || !canWriteMarkers) return;
       badgeRetry = undefined;
       if (revision === itemsRevision) receiveItems(items);
-      else renderBadgesSoon();
+      // An unchanged snapshot returns early in receiveItems, but the failed
+      // write still needs a new reconciliation.
+      if (allBadgesDirty) renderBadgesSoon();
     } catch (err) {
       if (badgeRetry !== retry || version !== sceneVersion || !ready || !canWriteMarkers) return;
       badgeRetry = undefined;
@@ -508,7 +517,6 @@ async function renderLocalEffects() {
     while (requestedLocal && ready) {
       requestedLocal = false;
       version = sceneVersion;
-      const revision = itemsRevision;
       const modeRevision = effectRevision;
       const fullScan = allLocalDirty;
       const scope = fullScan ? null : new Set(dirtyLocalTokens);
@@ -547,7 +555,10 @@ async function renderLocalEffects() {
 
       const added = await Promise.all([...desired.values()].map(markerItem));
       if (version !== sceneVersion || !ready) continue;
-      if (revision !== itemsRevision || modeRevision !== effectRevision) {
+      // Only a change to this scope invalidates pending local marker builds.
+      // Shared badge echoes and movement elsewhere must not starve the effect.
+      if (modeRevision !== effectRevision || allLocalDirty ||
+          (dirtyLocalTokens.size && (fullScan || [...scope].some(id => dirtyLocalTokens.has(id))))) {
         if (fullScan) allLocalDirty = true;
         else for (const id of scope) dirtyLocalTokens.add(id);
         requestedLocal = true;
@@ -593,11 +604,7 @@ async function renderLocalEffects() {
         rimTimer = setTimeout(refreshRimPulse, 8, version);
       }
 
-      if (revision !== itemsRevision || modeRevision !== effectRevision) {
-        if (fullScan) allLocalDirty = true;
-        else for (const id of scope) dirtyLocalTokens.add(id);
-        requestedLocal = true;
-      }
+      // Updates during the write already queued their own dirty tokens.
     }
   } catch (error) {
     retryLocalEffects(version, error);

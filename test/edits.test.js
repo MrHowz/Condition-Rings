@@ -47,6 +47,31 @@ test('rapid projections reconcile early item events and roll back failed steps',
   assert.equal(level(), 3);
 });
 
+test('batch reserves its last token before async work while unrelated edits continue', async () => {
+  const queue = createQueue();
+  const ids = Array.from({ length: 50 }, (_, i) => 't' + i);
+  const t = { id: ids.at(-1), metadata: {} };
+  const log = [];
+  let release;
+  const pause = new Promise(resolve => { release = resolve; });
+  const batch = queue(ids, async () => {
+    await pause;
+    applyEdit(t, { kind: 'set', id: 'stunned', enabled: true, key: 'add' });
+    log.push('batch');
+  });
+  const remove = queue(t.id, () => {
+    applyEdit(t, { kind: 'set', id: 'stunned', enabled: false, key: 'remove' });
+    log.push('remove');
+  });
+  const overlap = queue([t.id, ids[0]], () => log.push('overlap'));
+  await queue('other', () => log.push('other'));
+  assert.deepEqual(log, ['other']);
+  release();
+  await Promise.all([batch, remove, overlap]);
+  assert.deepEqual(log, ['other', 'batch', 'remove', 'overlap']);
+  assert.deepEqual(statusesOf(t), []);
+});
+
 test('failed write does not block following requests', async () => {
   const queue = createQueue();
   const log = [];

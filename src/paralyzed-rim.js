@@ -91,10 +91,11 @@ const bands = [
 ].map(([name,width,color,opacity])=>({id:effectId('paralyzed/'+name),width,color,opacity}));
 const intensities = new Map(bands.map(band=>[band.id,band.opacity]));
 export const RIM_IDS = new Set(intensities.keys());
+export const PULSE_IDS = new Set(bands.filter(b => b.opacity >= .19).map(b => b.id));
 export function pulseOpacity(id,bright){
   const opacity=intensities.get(id);
   if(opacity===undefined)return undefined;
-  return bright && opacity>=.19 ? opacity+.24 : opacity;
+  return bright && PULSE_IDS.has(id) ? opacity+.24 : opacity;
 }
 
 export function rimMarkers(token,dpi,commands,bright=false){

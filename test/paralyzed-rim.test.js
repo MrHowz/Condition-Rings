@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { STATUS_KEY } from '../src/model.js';
 import { effectMarkers } from '../src/marker-layout.js';
-import { rimCache, rimMarkers, RIM_IDS, smoothRim, rimPulse, pulseOpacity } from '../src/paralyzed-rim.js';
+import { rimCache, rimMarkers, RIM_IDS, PULSE_IDS, smoothRim, rimPulse, pulseOpacity } from '../src/paralyzed-rim.js';
 import { statusEffects } from '../src/status-effects.js';
 
 const token = {
@@ -67,6 +67,8 @@ test('seven gold bands remain lit between shocks',()=>{
   const steady=rimMarkers(token,112,commands,false);
   const flash=rimMarkers(token,112,commands,true);
   assert.equal(steady.length,7);
+  assert.equal(PULSE_IDS.size,3);
+  assert.deepEqual(steady.filter((m,i)=>m.stroke.opacity!==flash[i].stroke.opacity).map(m=>m.status.id), [...PULSE_IDS]);
   assert.deepEqual(new Set(steady.map(l=>l.status.id)),RIM_IDS);
   steady.forEach((layer,i)=>{
     assert.equal(layer.commands,commands);

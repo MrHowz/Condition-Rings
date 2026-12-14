@@ -76,6 +76,7 @@ export function tintCache(refresh, read=readOutline, options){
   const retry = options?.delays ? options : null;
   const maxCompleted = options?.maxCompleted ?? 0;
   const concurrency = options?.concurrency ?? Infinity;
+  const timeoutMs = options?.timeoutMs ?? (Number.isFinite(concurrency) || retry ? 10000 : 0);
   const queue = [];
   let activeLoads = 0;
 
@@ -98,19 +99,23 @@ export function tintCache(refresh, read=readOutline, options){
     let commands;
     try {
       const reading=read(url);
-      commands=retry ? await Promise.race([
-        reading, new Promise(resolve=>{ entry.timer=setTimeout(resolve,retry.timeoutMs,null); }),
+      commands=timeoutMs ? await Promise.race([
+        reading, new Promise(resolve=>{
+          entry.cancel = () => resolve(null);
+          entry.timer = setTimeout(entry.cancel, timeoutMs);
+        }),
       ]) : await reading;
     } catch {
       // Image may be temporarily unavailable or blocked by CORS.
     } finally {
+      clearTimeout(entry.timer);
+      entry.cancel = undefined;
       activeLoads--;
     }
     if(cache.get(url)!==entry) {
       drain();
       return;
     }
-    clearTimeout(entry.timer);
     if(commands){
       entry.commands=commands;
       refresh(url);
@@ -130,6 +135,8 @@ export function tintCache(refresh, read=readOutline, options){
         if(!entry.commands || maxCompleted <= 0) {
           clearTimeout(entry.timer);
           cache.delete(url);
+          // Stop waiting even when the underlying image never finishes.
+          entry.cancel?.();
         } else {
           inactiveCompleted.push(url);
         }

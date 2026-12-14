@@ -6,7 +6,20 @@ const BATCH_RESULT = RESULT + '/batch-op';
 
 // Popovers can close while writes are pending. The background owns the queue.
 export function editClient(getToken, setToken, redraw) {
-  const pending = [];
+  const pending = new Map();
+  function track(op) {
+    const list = pending.get(op.tokenId);
+    if (list) list.push(op);
+    else pending.set(op.tokenId, [op]);
+  }
+
+  function forget(op) {
+    const list = pending.get(op.tokenId);
+    if (!list) return;
+    const index = list.indexOf(op);
+    if (index >= 0) list.splice(index, 1);
+    if (!list.length) pending.delete(op.tokenId);
+  }
   let generation = 0;
   const replies = new Map();
   const batchReplies = new Map();
@@ -21,13 +34,13 @@ export function editClient(getToken, setToken, redraw) {
 
   function reset() {
     generation++;
-    pending.length = 0;
+    pending.clear();
   }
 
   async function submit(change, tokenId = getToken().id) {
     const op = { ...change, tokenId, key: crypto.randomUUID() };
     const version = generation;
-    pending.push(op);
+    track(op);
     let timer;
     try {
       const reply = await new Promise((resolve, reject) => {
@@ -49,8 +62,7 @@ export function editClient(getToken, setToken, redraw) {
           if (version === generation && snapshot === getToken(tokenId)) setToken(fresh, tokenId);
         } catch (error) { console.warn('Condition Rings refresh', error); }
       }
-      const index = pending.indexOf(op);
-      if (index >= 0) pending.splice(index, 1);
+      forget(op);
       if (version === generation) redraw();
     }
   }
@@ -59,7 +71,7 @@ export function editClient(getToken, setToken, redraw) {
     const batchKey = crypto.randomUUID();
     const ops = tasks.map(({ change, tokenId }) => ({ ...change, tokenId, key: crypto.randomUUID() }));
     const version = generation;
-    pending.push(...ops);
+    for (const op of ops) track(op);
     let timer;
     try {
       const reply = await new Promise((resolve, reject) => {
@@ -99,13 +111,15 @@ export function editClient(getToken, setToken, redraw) {
           } catch (error) { console.warn('Condition Rings batch refresh', error); }
         }
       }
-      for (const op of ops) {
-        const index = pending.indexOf(op);
-        if (index >= 0) pending.splice(index, 1);
-      }
+      for (const op of ops) forget(op);
       if (version === generation) redraw();
     }
   }
 
-  return { submit, submitBatch, reset, preview: (id) => projected(getToken(id), pending) };
+  function preview(id) {
+    const token = getToken(id);
+    const list = pending.get(token?.id);
+    return list ? projected(token, list) : token;
+  }
+  return { submit, submitBatch, reset, preview };
 }

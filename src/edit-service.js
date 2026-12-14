@@ -179,18 +179,22 @@ export function registerEdits(context, previewEffects) {
     return { ok: true, affected, committed };
   }
 
-  function runSingleOp(op, version, deadline) {
-    return queue(op.tokenId, async () => {
+  async function saveSingle(op, version, deadline) {
+    try {
       if (Date.now() >= deadline || context().version !== version) throw new Error('Expired edit');
       const lane = await laneFor(op.tokenId);
-      return order.run(lane, op.key, (previous) => {
+      return await order.run(lane, op.key, (previous) => {
         if (Date.now() >= deadline) throw new Error('Expired edit');
         return save(op, version, previous);
       });
-    }).catch((error) => {
+    } catch (error) {
       console.error('Condition Rings', error);
       return { ok: false, key: op.key };
-    });
+    }
+  }
+
+  function runSingleOp(op, version, deadline) {
+    return queue(op.tokenId, () => saveSingle(op, version, deadline));
   }
 
   // Coalesce multi-token batch edits into a single scene getItems + updateItems roundtrip
@@ -207,11 +211,15 @@ export function registerEdits(context, previewEffects) {
       return results;
     }
 
+    return queue([...uniqueTokenIds], () => saveBatch(ops, version, deadline, coordinator));
+  }
+
+  async function saveBatch(ops, version, deadline, coordinator) {
     const withLanes = await Promise.all(ops.map(async (op) => ({ op, lane: await laneFor(op.tokenId) })));
     const uniqueLanes = new Set(withLanes.map((entry) => entry.lane));
     if (uniqueLanes.size !== ops.length) {
       const results = await Promise.all(ops.map(async (op) => ({
-        ...(await runSingleOp(op, version, deadline)),
+        ...(await saveSingle(op, version, deadline)),
         key: op.key,
         tokenId: op.tokenId,
       })));
@@ -219,6 +227,7 @@ export function registerEdits(context, previewEffects) {
     }
     // Acquire lanes in strict sorted order to guarantee freedom from deadlock.
     const sorted = [...withLanes].sort((a, b) => a.lane.localeCompare(b.lane));
+    const byToken = new Map(sorted.map(entry => [entry.op.tokenId, entry]));
     const previousByKey = new Map();
     const resultByKey = new Map();
 
@@ -253,7 +262,7 @@ export function registerEdits(context, previewEffects) {
           const refreshed = await OBR.scene.items.getItems(pendingIds);
           for (const item of refreshed) tokenMap.set(item.id, item);
           pendingIds = pendingIds.filter((id) => {
-            const entry = sorted.find(({ op }) => op.tokenId === id);
+            const entry = byToken.get(id);
             const prev = entry && previousByKey.get(entry.op.key);
             const tok = tokenMap.get(id);
             return prev && tok && tok.metadata[EDIT] !== prev;
@@ -303,7 +312,7 @@ export function registerEdits(context, previewEffects) {
         } catch (error) {
           console.error('Condition Rings batch write', error);
           for (const token of tokensToWrite) {
-            const entry = sorted.find(({ op }) => op.tokenId === token.id);
+            const entry = byToken.get(token.id);
             if (entry) resultByKey.set(entry.op.key, { ok: false, key: entry.op.key, tokenId: token.id });
           }
           return;
@@ -320,11 +329,11 @@ export function registerEdits(context, previewEffects) {
     const acquireNext = (index) => {
       if (index >= sorted.length) return executeBatch();
       const { op, lane } = sorted[index];
-      return queue(op.tokenId, () => order.run(lane, op.key, async (previous) => {
+      return order.run(lane, op.key, async (previous) => {
         previousByKey.set(op.key, previous);
         await acquireNext(index + 1);
         return resultByKey.get(op.key) ?? { committed: false };
-      }));
+      });
     };
 
     try {

@@ -70,7 +70,8 @@ export function projected(token, pending) {
   const result = { ...token, metadata: { ...token.metadata } };
   // An item event can precede the acknowledgement of a step.
   const applied = pending.findLastIndex(op => op.key === token.metadata[EDIT]);
-  for (const op of pending.slice(applied + 1)) {
+  for (let index = applied + 1; index < pending.length; index++) {
+    const op = pending[index];
     if (op.tokenId === token.id) applyEdit(result, op);
   }
   return result;
@@ -78,13 +79,17 @@ export function projected(token, pending) {
 
 export function createQueue() {
   const tails = new Map();
-  return (id, work) => {
-    const previous = tails.get(id) ?? Promise.resolve();
-    const task = previous.then(work);
+  return (target, work) => {
+    // Reserve every token before any asynchronous lane lookup. A later
+    // single edit must wait even for the last token in a large batch.
+    const ids = Array.isArray(target) ? target : [target];
+    const previous = new Set();
+    for (const id of ids) if (tails.has(id)) previous.add(tails.get(id));
+    const task = Promise.all(previous).then(() => work());
     const tail = task.catch(() => {}).finally(() => {
-      if (tails.get(id) === tail) tails.delete(id);
+      for (const id of ids) if (tails.get(id) === tail) tails.delete(id);
     });
-    tails.set(id, tail);
+    for (const id of ids) tails.set(id, tail);
     return task;
   };
 }

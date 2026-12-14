@@ -10,6 +10,34 @@ function sampleCommands() {
   return traceAlpha(pixels, 1);
 }
 
+test('abandoned portrait reads cannot block a new scene or overwrite its cache', async () => {
+  const started = [], refreshed = [];
+  let finish;
+  const cache = rimCache(url => refreshed.push(url), url => {
+    started.push(url);
+    if (url === 'old') return new Promise(resolve => { finish = resolve; });
+    return Promise.resolve(sampleCommands());
+  }, { concurrency: 1 });
+  cache.get('old');
+  cache.get('obsolete');
+  cache.retain(new Set());
+  cache.get('new');
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(started, ['old', 'new']);
+  finish(sampleCommands());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(refreshed, ['new']);
+});
+
+test('a stalled tint read releases its slot even without a retry policy', async () => {
+  const cache = tintCache(() => {}, url => url === 'slow'
+    ? new Promise(() => {}) : Promise.resolve(sampleCommands()), { concurrency: 1, timeoutMs: 5 });
+  cache.get('slow');
+  cache.get('next');
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.deepEqual(cache.get('next'), sampleCommands());
+});
+
 test('tintCache retains completed entries up to maxCompleted LRU and cancels pending ones', async () => {
   const pending = new Map();
   let reads = 0;
