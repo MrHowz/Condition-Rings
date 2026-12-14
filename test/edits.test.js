@@ -193,3 +193,108 @@ test('blocked localStorage property does not interrupt initialization or edits',
     else delete globalThis.localStorage;
   }
 });
+
+test('unresponsive remote coordinator falls back to direct save and marks leader unresponsive', async () => {
+  const unresponsive = [];
+  const player = createOrder(
+    async () => {}, // Coordinator tab is asleep / unreachable
+    () => 'player',
+    () => 'gm',
+    { retryAt: [5, 10], ackTimeoutMs: 25, onUnresponsive: (id) => unresponsive.push(id) },
+  );
+  let ranWith;
+  const result = await player.run('lane', 'k1', (previous) => {
+    ranWith = previous;
+    return { ok: true, committed: true };
+  });
+  assert.deepEqual(result, { ok: true, committed: true });
+  assert.equal(ranWith, undefined);
+  assert.deepEqual(unresponsive, ['gm']);
+});
+
+test('split-brain peer replies redirect so requester falls back immediately', async () => {
+  const unresponsive = [];
+  let playerOrder;
+  const wrongLeader = createOrder(
+    async (data) => playerOrder.receive({ data, connectionId: 'peer-a' }),
+    () => 'peer-a',
+    () => 'other-gm', // Disagrees with player about who is leader
+  );
+  playerOrder = createOrder(
+    async (data) => wrongLeader.receive({ data, connectionId: 'player' }),
+    () => 'player',
+    () => 'peer-a',
+    { retryAt: [50], ackTimeoutMs: 500, onUnresponsive: (id) => unresponsive.push(id) },
+  );
+  const start = Date.now();
+  const res = await playerOrder.run('lane', 'k2', () => ({ ok: true, committed: true }));
+  assert.deepEqual(res, { ok: true, committed: true });
+  assert.deepEqual(unresponsive, ['peer-a']);
+  assert.ok(Date.now() - start < 200, 'redirect should resolve well before ackTimeoutMs');
+});
+
+test('queued ACK extends wait beyond ackTimeoutMs while active writer finishes', async () => {
+  const log = [];
+  const unresponsive = [];
+  let player;
+  const gm = createOrder(
+    async (data) => player.receive({ data, connectionId: 'gm' }),
+    () => 'gm',
+    () => 'gm',
+    { leaseMs: 500 },
+  );
+  player = createOrder(
+    async (data) => gm.receive({ data, connectionId: 'player' }),
+    () => 'player',
+    () => 'gm',
+    { retryAt: [5], ackTimeoutMs: 20, queueTimeoutMs: 500, onUnresponsive: (id) => unresponsive.push(id) },
+  );
+  const first = gm.run('lane', 'first', async () => {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    log.push('first');
+    return { committed: true };
+  });
+  const second = player.run('lane', 'second', (previous) => {
+    log.push(`second:${previous}`);
+    return { committed: true };
+  });
+  await Promise.all([first, second]);
+  assert.deepEqual(log, ['first', 'second:first']);
+  assert.deepEqual(unresponsive, []);
+});
+
+test('dropped done message releases lane via leaseMs before next waiter times out', async () => {
+  let player1;
+  let player2;
+  const gm = createOrder(
+    async (data) => {
+      if (data.to === 'p1') player1.receive({ data, connectionId: 'gm' });
+      if (data.to === 'p2') player2.receive({ data, connectionId: 'gm' });
+    },
+    () => 'gm',
+    () => 'gm',
+    { leaseMs: 35 },
+  );
+  player1 = createOrder(
+    async (data) => {
+      if (data.type === 'done') return; // Drop done packet!
+      gm.receive({ data, connectionId: 'p1' });
+    },
+    () => 'p1',
+    () => 'gm',
+  );
+  player2 = createOrder(
+    async (data) => gm.receive({ data, connectionId: 'p2' }),
+    () => 'p2',
+    () => 'gm',
+    { ackTimeoutMs: 25, queueTimeoutMs: 200 },
+  );
+
+  await player1.run('lane', 'k1', () => ({ committed: true }));
+  let ran = false;
+  await player2.run('lane', 'k2', () => {
+    ran = true;
+    return { committed: true };
+  });
+  assert.equal(ran, true);
+});

@@ -1,8 +1,15 @@
 // Only opaque queue keys travel between clients. The originating client
-// always reads and writes its own token under its own room permissions.
+// always reads and writes its own token directly in Owlbear Rodeo.
 export class EditQueueTimeout extends Error {}
 
-export function createOrder(send, self, leader, retryAt = [450, 1300, 3000]) {
+export function createOrder(send, self, leader, options) {
+  const opts = Array.isArray(options) ? { retryAt: options } : (options ?? {});
+  const retryAt = opts.retryAt ?? [250, 700, 1300];
+  const ackTimeoutMs = opts.ackTimeoutMs ?? 1800;
+  const queueTimeoutMs = opts.queueTimeoutMs ?? 7500;
+  const leaseMs = opts.leaseMs ?? 4500;
+  const onUnresponsive = opts.onUnresponsive;
+
   const waiting = new Map();
   const lanes = new Map();
   // A grant may arrive before the preceding scene update has replicated.
@@ -10,7 +17,7 @@ export function createOrder(send, self, leader, retryAt = [450, 1300, 3000]) {
   const closed = new Map();
 
   function grant(head) {
-    if (head.owner === self()) waiting.get(head.key)?.(head.previous);
+    if (head.owner === self()) waiting.get(head.key)?.grant(head.previous);
     else void send({ type: 'grant', key: head.key, to: head.owner, previous: head.previous }).catch(console.warn);
   }
 
@@ -18,7 +25,7 @@ export function createOrder(send, self, leader, retryAt = [450, 1300, 3000]) {
     const queue = lanes.get(lane);
     if (!queue?.length) return lanes.delete(lane);
     const head = queue[0];
-    head.timer = setTimeout(() => finish(lane, head), 8000);
+    head.timer = setTimeout(() => finish(lane, head), leaseMs);
     const last = receipts.get(lane);
     head.previous = last && Date.now() - last.time < 8000 ? last.key : undefined;
     grant(head);
@@ -44,11 +51,26 @@ export function createOrder(send, self, leader, retryAt = [450, 1300, 3000]) {
   function receive({ data, connectionId }) {
     if (!data || data.to !== self() || typeof data.key !== 'string') return;
     const { type, key, lane } = data;
+    const waiter = waiting.get(key);
     if (type === 'grant') {
-      if (connectionId === leader()) waiting.get(key)?.(data.previous);
+      if (waiter && (connectionId === waiter.to || connectionId === leader())) waiter.grant(data.previous);
       return;
     }
-    if (leader() !== self() || typeof lane !== 'string') return;
+    if (type === 'queued') {
+      if (waiter && connectionId === waiter.to) waiter.ack();
+      return;
+    }
+    if (type === 'redirect') {
+      if (waiter && connectionId === waiter.to) waiter.redirect(data.leader);
+      return;
+    }
+    if (leader() !== self() || typeof lane !== 'string') {
+      // Tell a split-brain peer immediately instead of letting it wait for a timeout.
+      if (type === 'request' && connectionId && connectionId !== self()) {
+        void send({ type: 'redirect', key, to: connectionId, leader: leader() }).catch(console.warn);
+      }
+      return;
+    }
     const entry = { key, owner: connectionId };
     if (type === 'done') return finish(lane, { ...entry, committed: data.committed });
     if (type !== 'request' || closed.get(key) === connectionId) return;
@@ -58,10 +80,14 @@ export function createOrder(send, self, leader, retryAt = [450, 1300, 3000]) {
       grant(queue[0]);
       return;
     }
-    if (queue.some(q => q.key === key)) return;
+    if (queue.some(q => q.key === key)) {
+      if (connectionId !== self()) void send({ type: 'queued', key, to: connectionId }).catch(console.warn);
+      return;
+    }
     lanes.set(lane, queue);
     queue.push(entry);
     if (queue.length === 1) next(lane);
+    else if (connectionId !== self()) void send({ type: 'queued', key, to: connectionId }).catch(console.warn);
   }
 
   async function run(lane, key, work) {
@@ -74,25 +100,62 @@ export function createOrder(send, self, leader, retryAt = [450, 1300, 3000]) {
     };
     let timer;
     const retries = [];
+    const remote = to !== self();
     try {
-      const previous = await new Promise((resolve, reject) => {
-        waiting.set(key, value => {
+      const outcome = await new Promise((resolve) => {
+        let settled = false;
+        let acknowledged = !remote;
+        const finishWait = (result) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          for (const retry of retries) clearTimeout(retry);
+          retries.length = 0;
           waiting.delete(key);
-          resolve(value);
+          resolve(result);
+        };
+        const armTimeout = (ms) => {
+          clearTimeout(timer);
+          timer = setTimeout(() => finishWait({ granted: false, unresponsive: !acknowledged || remote }), ms);
+        };
+        waiting.set(key, {
+          to,
+          grant(previous) {
+            finishWait({ granted: true, previous });
+          },
+          ack() {
+            if (settled || acknowledged) return;
+            acknowledged = true;
+            for (const retry of retries) clearTimeout(retry);
+            retries.length = 0;
+            armTimeout(queueTimeoutMs);
+          },
+          redirect() {
+            finishWait({ granted: false, unresponsive: true });
+          },
         });
-        timer = setTimeout(() => reject(new EditQueueTimeout('Edit queue timed out')), 6000);
+        armTimeout(remote ? ackTimeoutMs : queueTimeoutMs);
         const request = () => {
-          if (!waiting.has(key)) return;
-          if (leader() !== to) return reject(new Error('Coordinator changed'));
+          if (settled || acknowledged) return;
+          if (leader() !== to) return finishWait({ granted: false, unresponsive: false });
           Promise.resolve(signal('request')).catch(console.warn);
         };
-        if (to !== self()) {
+        if (remote) {
           for (const delay of retryAt) retries.push(setTimeout(request, delay));
+          Promise.resolve(signal('request')).catch(console.warn);
+        } else {
+          signal('request');
         }
-        request();
       });
-      if (leader() !== to) throw new Error('Coordinator changed');
-      const result = await work(previous);
+
+      if (!outcome.granted) {
+        if (outcome.unresponsive && remote) onUnresponsive?.(to);
+        const result = await work(undefined);
+        committed = result?.committed === true;
+        return result;
+      }
+
+      const result = await work(outcome.previous);
       committed = result?.committed === true;
       return result;
     } finally {

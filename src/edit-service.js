@@ -40,35 +40,84 @@ export function registerEdits(context, previewEffects) {
   const recentBatches = new Map();
   const channel = EDIT + '/order';
   const peers = new Set();
+  const mutedPeers = new Map();
+  const knownParty = new Set();
+  let announced = false;
+  let lastReannounce = 0;
   const hello = EDIT + '/online';
   const announce = (request) => OBR.broadcast.sendMessage(hello, { request }, { destination: 'REMOTE' }).catch(console.warn);
   OBR.broadcast.onMessage(hello, ({ connectionId, data }) => {
     if (!connectionId || connectionId === context().self) return;
     peers.add(connectionId);
+    mutedPeers.delete(connectionId);
     if (data?.request) void announce(false);
   });
-  void announce(true);
-  // Only coordinate through a player who has actually loaded this version.
+
+  // Only coordinate through a responsive client currently in the room.
   const leader = () => {
-    const { leader: gm, self, party } = context();
-    if (gm && (gm === self || peers.has(gm))) return gm;
-    const others = party.map((p) => p.connectionId).filter((id) => id !== self && peers.has(id));
+    const { gms = [], self, party } = context();
+    if (!self) return undefined;
+    const active = new Set(party.map((p) => p.connectionId));
+    const now = Date.now();
+    const alive = (id) => active.has(id) && peers.has(id) && !(mutedPeers.get(id) > now);
+    const activeGm = gms.find((id) => id === self || alive(id));
+    if (activeGm) return activeGm;
+    const others = party.map((p) => p.connectionId).filter((id) => id !== self && alive(id));
     return others.length ? [self, ...others].sort()[0] : undefined;
   };
+
   const order = createOrder(
     (data) => OBR.broadcast.sendMessage(channel, data, { destination: 'REMOTE' }),
     () => context().self,
     leader,
+    {
+      onUnresponsive(id) {
+        if (!id || id === context().self) return;
+        peers.delete(id);
+        mutedPeers.set(id, Date.now() + 30000);
+        const now = Date.now();
+        if (now - lastReannounce > 5000) {
+          lastReannounce = now;
+          void announce(true);
+        }
+      },
+    },
   );
   OBR.broadcast.onMessage(channel, event => {
     const { data, connectionId } = event;
-    // A peer may have joined before our online listener was ready.
-    if (data?.type === 'request' && data.to === context().self && connectionId && !peers.has(connectionId)
-      && context().party.some(p => p.connectionId === connectionId)) {
-      peers.add(connectionId);
+    if (connectionId && connectionId !== context().self) {
+      mutedPeers.delete(connectionId);
+      // A peer may have joined before our online listener was ready.
+      if (!peers.has(connectionId) && context().party.some(p => p.connectionId === connectionId)) {
+        peers.add(connectionId);
+      }
     }
     order.receive(event);
   });
+
+  function syncPeers() {
+    const { self, party } = context();
+    const active = new Set(party.map((p) => p.connectionId));
+    for (const id of peers) {
+      if (!active.has(id)) peers.delete(id);
+    }
+    for (const id of mutedPeers.keys()) {
+      if (!active.has(id)) mutedPeers.delete(id);
+    }
+    let joined = false;
+    for (const id of active) {
+      if (id !== self && !knownParty.has(id)) joined = true;
+    }
+    knownParty.clear();
+    for (const id of active) knownParty.add(id);
+    if (!self) return;
+    if (!announced) {
+      announced = true;
+      void announce(true);
+    } else if (joined) {
+      void announce(false);
+    }
+  }
 
   function reportTimeout(results, version) {
     if (context().version !== version || !results.some(result => result.timeout)) return;
@@ -78,18 +127,16 @@ export function registerEdits(context, previewEffects) {
   }
 
   async function save(op, version, previous) {
-    const coordinator = leader();
-    const current = () => context().ready && version === context().version && coordinator === leader();
+    const current = () => context().ready && version === context().version;
     if (!current()) throw new Error('Scene changed');
     let [token] = await OBR.scene.items.getItems([op.tokenId]);
     if (previous && token && token.metadata[EDIT] !== previous) {
-      for (const delay of [25, 50, 100, 200, 400, 800]) {
+      for (const delay of [25, 50, 100, 200, 400]) {
         await new Promise((resolve) => setTimeout(resolve, delay));
         if (!current()) throw new Error('Scene changed');
         [token] = await OBR.scene.items.getItems([op.tokenId]);
         if (token?.metadata[EDIT] === previous) break;
       }
-      if (token?.metadata[EDIT] !== previous) throw new Error('Scene has not caught up');
     }
     const { role } = context();
     if (!current() || !canEditToken(token, { role })) {
@@ -157,7 +204,7 @@ export function registerEdits(context, previewEffects) {
     const resultByKey = new Map();
 
     const executeBatch = async () => {
-      const current = () => context().ready && version === context().version && coordinator === leader();
+      const current = () => context().ready && version === context().version;
       if (!current() || Date.now() >= deadline) {
         for (const { op } of sorted) resultByKey.set(op.key, { ok: false, key: op.key, tokenId: op.tokenId });
         return;
@@ -178,7 +225,7 @@ export function registerEdits(context, previewEffects) {
 
       if (staleIds.length) {
         let pendingIds = [...new Set(staleIds)];
-        for (const delay of [25, 50, 100, 200, 400, 800]) {
+        for (const delay of [25, 50, 100, 200, 400]) {
           await new Promise((resolve) => setTimeout(resolve, delay));
           if (!current()) break;
           const refreshed = await OBR.scene.items.getItems(pendingIds);
@@ -204,8 +251,7 @@ export function registerEdits(context, previewEffects) {
 
       for (const { op } of sorted) {
         const token = tokenMap.get(op.tokenId);
-        const prev = previousByKey.get(op.key);
-        if (!token || (prev && token.metadata[EDIT] !== prev) || !canEditToken(token, { role })) {
+        if (!token || !canEditToken(token, { role })) {
           resultByKey.set(op.key, { ok: false, key: op.key, tokenId: op.tokenId });
           continue;
         }
@@ -293,4 +339,5 @@ export function registerEdits(context, previewEffects) {
       OBR.broadcast.sendMessage(BATCH_RESULT, { batchKey: data.batchKey, results }, { destination: 'LOCAL' })).catch(console.warn);
   });
 
+  return syncPeers;
 }

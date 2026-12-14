@@ -966,11 +966,11 @@ function updateSharedCleaner() {
 async function register() {
   personalIcons = readIcons(OBR.player.id);
 
-  registerEdits(() => {
+  const syncPeers = registerEdits(() => {
     const gms = party.filter((p) => p.role === 'GM').map((p) => p.connectionId);
     if (playerRole === 'GM' && connectionId) gms.push(connectionId);
     return {
-      ready, version: sceneVersion, self: connectionId, party, leader: gms.sort()[0],
+      ready, version: sceneVersion, self: connectionId, party, gms: [...new Set(gms)].sort(),
       role: playerRole,
     };
   }, (ops, results) => {
@@ -1078,6 +1078,7 @@ async function register() {
     receivedParty = true;
     party = players;
     updateSharedCleaner();
+    syncPeers();
   });
   OBR.scene.onReadyChange((active) => {
     receivedReady = true;
@@ -1104,6 +1105,7 @@ async function register() {
   connectionId = connection;
   if (!receivedParty) party = players;
   updateSharedCleaner();
+  syncPeers();
   if (roleChanged) {
     allLocalDirty = true;
     renderLocalSoon();
