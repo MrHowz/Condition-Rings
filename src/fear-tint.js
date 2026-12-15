@@ -28,14 +28,15 @@ export function fearMarkers(token, dpi, commands) {
   const base = tintMarker(token, dpi, commands);
   const size = Math.max(Math.abs(base.scale.x),Math.abs(base.scale.y));
   if (!size) return [];
+  const zIndex = Number.isFinite(token.zIndex) ? token.zIndex : 0;
   const layers = [];
   if (commands) layers.push({
     ...base, status:{id:pallor}, tintName:'Frightened · Pallor',
-    color:'#c4cfdf', opacity:.15, zIndex:token.zIndex+3,
+    color:'#c4cfdf', opacity:.15, zIndex:zIndex+3,
   });
   layers.push({
     status:{id:shadow}, token:token.id, position:base.position, rotation:base.rotation,
-    visible:base.visible, zIndex:token.zIndex+4, sceneDpi:dpi, size:size*256,
+    visible:base.visible, zIndex:zIndex+4, sceneDpi:dpi, size:size*256,
     scale:{x:base.scale.x/size,y:base.scale.y/size},
     gradient:shadowImage,
     effect:{id:'frightened',intro:false},

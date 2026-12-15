@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { traceAlpha, tintMarker, tintCache, TINT_ID } from '../src/poison-tint.js';
+import {
+  traceAlpha, tintMarker, tintCache, readOutline, PermanentMediaError, TINT_ID,
+} from '../src/poison-tint.js';
+import { fearMarkers } from '../src/fear-tint.js';
 import { STATUS_KEY } from '../src/model.js';
 import { effectMarkers } from '../src/marker-layout.js';
 
@@ -66,4 +69,146 @@ test('tint follows flipped, rotated and offset art between wings and poison mist
   assert.equal(effectMarkers(token, 100, () => false)[1].effect.intro, false);
   assert.equal(effectMarkers(token, 100, () => true, 'static')[1].effect.staticOnly, true);
   assert.equal(effectMarkers(token, 100, () => true, 'animated', undefined, {poisoned:'off'}).length, 1);
+});
+
+test('tintCache negative-caches permanent CORS/untraceable failures and caps transient retries', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const calls = { cors: 0, perm: 0, flaky: 0 };
+  const cache = tintCache(() => {}, async (url) => {
+    calls[url]++;
+    if (url === 'cors') {
+      const err = new Error('Tainted canvas');
+      err.name = 'SecurityError';
+      throw err;
+    }
+    if (url === 'perm') throw new PermanentMediaError('empty alpha');
+    throw new Error('offline');
+  }, { delays: [100, 200, 400, 800, 60000] });
+
+  cache.get('cors');
+  cache.get('perm');
+  cache.get('flaky');
+  await flush();
+
+  // Permanent failures stop immediately and report isFailed(url) === true.
+  assert.equal(calls.cors, 1);
+  assert.equal(calls.perm, 1);
+  assert.equal(cache.isFailed('cors'), true);
+  assert.equal(cache.isFailed('perm'), true);
+
+  // Transient error retries up to default maxRetries (4 retries = 5 total attempts), then stops permanently.
+  assert.equal(calls.flaky, 1);
+  assert.equal(cache.isFailed('flaky'), false);
+  for (const delay of [100, 200, 400, 800]) {
+    t.mock.timers.tick(delay);
+    await flush();
+  }
+  assert.equal(calls.flaky, 5);
+  assert.equal(cache.isFailed('flaky'), true);
+
+  // No further retry loops after reaching maxRetries or permanent failure.
+  t.mock.timers.tick(180000);
+  await flush();
+  assert.deepEqual(calls, { cors: 1, perm: 1, flaky: 5 });
+
+  // Evicting via retain() clears negative-cache state.
+  cache.retain(new Set());
+  assert.equal(cache.isFailed('cors'), false);
+  assert.equal(cache.isFailed('flaky'), false);
+});
+
+test('readOutline respects AbortSignal, uses willReadFrequently, resets canvas and flags empty alpha', async () => {
+  const prevImage = globalThis.Image;
+  const prevDocument = globalThis.document;
+  const events = [];
+  const createdCanvases = [];
+  let imageMode = 'empty';
+  let decodeResolve;
+
+  globalThis.Image = class MockImage {
+    constructor() {
+      this.naturalWidth = 64;
+      this.naturalHeight = 64;
+      this._src = '';
+    }
+    set src(val) {
+      this._src = val;
+      events.push(['src', val]);
+    }
+    get src() { return this._src; }
+    decode() {
+      if (imageMode === 'hang') {
+        return new Promise((resolve) => { decodeResolve = resolve; });
+      }
+      return Promise.resolve();
+    }
+  };
+  globalThis.document = {
+    createElement(tag) {
+      assert.equal(tag, 'canvas');
+      const canvas = {
+        width: 0,
+        height: 0,
+        getContext(type, opts) {
+          events.push(['getContext', type, opts]);
+          return {
+            drawImage() { events.push(['drawImage']); },
+            getImageData(x, y, w, h) {
+              events.push(['getImageData']);
+              return { data: new Uint8Array(w * h * 4) };
+            },
+          };
+        },
+      };
+      createdCanvases.push(canvas);
+      return canvas;
+    },
+  };
+
+  try {
+    await assert.rejects(() => readOutline('https://example.test/empty.png'), (err) => err?.permanent === true);
+    assert.equal(createdCanvases[0].width, 0);
+    assert.equal(createdCanvases[0].height, 0);
+    assert.deepEqual(
+      events.find(([kind]) => kind === 'getContext'),
+      ['getContext', '2d', { willReadFrequently: true }],
+    );
+
+    // Abort while decoding cancels image.src and skips getImageData completely.
+    events.length = 0;
+    imageMode = 'hang';
+    const controller = new AbortController();
+    const reading = readOutline('https://example.test/slow.png', controller.signal);
+    controller.abort();
+    decodeResolve();
+    const res = await reading;
+    assert.equal(res, null);
+    assert.ok(events.some(([k, v]) => k === 'src' && v === ''));
+    assert.equal(events.some(([k]) => k === 'getImageData'), false);
+  } finally {
+    if (prevImage === undefined) delete globalThis.Image; else globalThis.Image = prevImage;
+    if (prevDocument === undefined) delete globalThis.document; else globalThis.document = prevDocument;
+  }
+});
+
+test('tintMarker and fearMarkers guard against non-finite rotation and zIndex', () => {
+  const token = {
+    id: 'broken', position: { x: 10, y: 20 }, scale: { x: 1, y: 1 },
+    rotation: Number.NaN, zIndex: undefined,
+    grid: { offset: { x: 50, y: 50 }, dpi: 100 }, image: { width: 100, height: 100 },
+    visible: true,
+  };
+  const tint = tintMarker(token, 100, trace(['#']));
+  assert.equal(tint.rotation, 0);
+  assert.equal(tint.zIndex, 9);
+
+  const fear = fearMarkers(token, 100, trace(['#']));
+  assert.equal(fear.length, 2);
+  for (const layer of fear) {
+    assert.equal(layer.rotation, 0);
+    assert.equal(Number.isFinite(layer.zIndex), true);
+  }
+  assert.equal(fear[0].zIndex, 3);
+  assert.equal(fear[1].zIndex, 4);
 });

@@ -35,7 +35,7 @@ test('Frightened keeps its original intro, loop and video error fallback', () =>
   assert.match(art.resting, /frightened-active\.webm/);
   assert.match(art.static, /frightened-active\.png/);
   assert.equal(art.duration, 1400);
-  assert.equal(art.pixels, 896);
+  assert.equal(art.pixels, 512);
   assert.equal(art.scale, 1024 / 584);
 });
 

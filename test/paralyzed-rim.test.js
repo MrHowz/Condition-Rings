@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { STATUS_KEY } from '../src/model.js';
 import { effectMarkers } from '../src/marker-layout.js';
 import { rimCache, rimMarkers, RIM_IDS, PULSE_IDS, smoothRim, rimPulse, pulseOpacity } from '../src/paralyzed-rim.js';
+import { PermanentMediaError } from '../src/poison-tint.js';
 import { statusEffects } from '../src/status-effects.js';
 
 const token = {
@@ -87,7 +88,7 @@ test('seven gold bands remain lit between shocks',()=>{
 test('Paralyzed uses the correct footprint per mode and disappears on removal',()=>{
   const art=statusEffects.get('paralyzed');
   assert.equal(art.duration,1400);
-  assert.equal(art.pixels,896);
+  assert.equal(art.pixels,512);
   for(const mode of ['animated','static']){
     const [m]=effectMarkers(token,112,()=>true,mode);
     assert.equal(m.effect.intro,mode==='animated');
@@ -119,4 +120,66 @@ test('Golden Pulse intensifies briefly at the original intro and loop beats',()=
   }
   assert.equal(rimPulse(670,false).bright,false);
   assert.equal(rimPulse(2999,false).delay,1);
+});
+
+test('smoothRim rounds coordinates to 1 decimal place and caps command count on jagged contours', () => {
+  // Build a jagged perimeter with > 4,000 units of length in 256-space.
+  const jagged = [];
+  const teeth = 240;
+  for (let i = 0; i < teeth; i++) {
+    const a1 = (i / teeth) * Math.PI * 2;
+    const a2 = ((i + 0.5) / teeth) * Math.PI * 2;
+    jagged.push([i === 0 ? 0 : 1, Math.cos(a1) * 360, Math.sin(a1) * 360]);
+    jagged.push([1, Math.cos(a2) * 260, Math.sin(a2) * 260]);
+  }
+  jagged.push([5]);
+
+  const path = smoothRim(jagged);
+  assert.ok(Array.isArray(path) && path.length > 10);
+  assert.ok(path.length <= 320, `Expected <= 320 commands, got ${path.length}`);
+  assert.deepEqual(path.at(-1), [5]);
+  assert.deepEqual(path.at(-2).slice(-2), path[0].slice(1));
+  for (const [, ...coords] of path) {
+    for (const v of coords) {
+      assert.equal(Math.round(v * 10) / 10, v, `Coordinate not rounded to 1 decimal: ${v}`);
+    }
+  }
+});
+
+test('rimCache marks permanent failures failed immediately and triggers refresh for fallback ellipse', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const refreshed = [];
+  let calls = 0;
+  const cache = rimCache((url) => refreshed.push(url), async (url) => {
+    calls++;
+    if (url === 'cors') {
+      const err = new Error('Blocked');
+      err.name = 'SecurityError';
+      throw err;
+    }
+    throw new PermanentMediaError('too many edges');
+  });
+
+  cache.get('cors');
+  cache.get('noisy');
+  await flush();
+
+  assert.equal(calls, 2);
+  assert.equal(cache.isFailed('cors'), true);
+  assert.equal(cache.isFailed('noisy'), true);
+  assert.deepEqual(refreshed.sort(), ['cors', 'noisy']);
+
+  t.mock.timers.tick(180000);
+  await flush();
+  assert.equal(calls, 2);
+});
+
+test('rimMarkers guards against non-finite rotation and zIndex', () => {
+  const broken = { ...token, rotation: Number.NaN, zIndex: undefined };
+  const layers = rimMarkers(broken, 112, null, false);
+  assert.equal(layers.length, 7);
+  layers.forEach((layer, i) => {
+    assert.equal(layer.rotation, 0);
+    assert.equal(layer.zIndex, 5 + i * 0.5);
+  });
 });

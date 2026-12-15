@@ -178,3 +178,24 @@ test('settingsPage defers all badge images with data-src lazy loading', () => {
     else globalThis.window = prevWindow;
   }
 });
+
+test('tintCache aborts in-flight AbortSignal on retain() cancellation and timeout', async () => {
+  const signals = new Map();
+  const cache = tintCache(() => {}, (url, signal) => {
+    signals.set(url, signal);
+    return new Promise(() => {});
+  }, { concurrency: 2, timeoutMs: 25 });
+
+  cache.get('cancel-me');
+  cache.get('time-me-out');
+  assert.equal(signals.get('cancel-me')?.aborted, false);
+  assert.equal(signals.get('time-me-out')?.aborted, false);
+
+  cache.retain(new Set(['time-me-out']));
+  assert.equal(signals.get('cancel-me')?.aborted, true);
+  assert.equal(signals.get('time-me-out')?.aborted, false);
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(signals.get('time-me-out')?.aborted, true);
+  assert.equal(cache.isFailed('time-me-out'), true);
+});

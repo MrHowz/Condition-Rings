@@ -55,17 +55,61 @@ export function traceAlpha(data, n) {
   return commands.length ? commands : null;
 }
 
-export async function readOutline(url) {
-  const image=new Image();
-  image.crossOrigin='anonymous';
-  image.referrerPolicy='no-referrer';
-  image.src=url;
-  await image.decode();
-  const canvas=document.createElement('canvas');
-  canvas.width=canvas.height=RESOLUTION;
-  const c=canvas.getContext('2d');
-  c.drawImage(image,0,0,RESOLUTION,RESOLUTION);
-  return traceAlpha(c.getImageData(0,0,RESOLUTION,RESOLUTION).data,RESOLUTION);
+export class PermanentMediaError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'PermanentMediaError';
+    this.permanent = true;
+  }
+}
+
+function isPermanentError(error) {
+  if (!error) return false;
+  if (error.permanent === true) return true;
+  return error.name === 'SecurityError';
+}
+
+export async function loadImage(url, signal) {
+  if (signal?.aborted) return null;
+  const image = new Image();
+  image.crossOrigin = 'anonymous';
+  image.referrerPolicy = 'no-referrer';
+  const onAbort = () => {
+    image.src = '';
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    image.src = url;
+    await image.decode();
+    if (signal?.aborted) return null;
+    return image;
+  } catch (error) {
+    if (signal?.aborted) return null;
+    throw error;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+export async function readOutline(url, signal) {
+  const image = await loadImage(url, signal);
+  if (!image) return null;
+  if (!image.naturalWidth || !image.naturalHeight) {
+    throw new PermanentMediaError('Empty image dimensions');
+  }
+  const canvas = document.createElement('canvas');
+  try {
+    canvas.width = canvas.height = RESOLUTION;
+    const c = canvas.getContext('2d', { willReadFrequently: true });
+    if (!c || signal?.aborted) return null;
+    c.drawImage(image, 0, 0, RESOLUTION, RESOLUTION);
+    if (signal?.aborted) return null;
+    const commands = traceAlpha(c.getImageData(0, 0, RESOLUTION, RESOLUTION).data, RESOLUTION);
+    if (!commands) throw new PermanentMediaError('Untraceable image');
+    return commands;
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
 }
 
 // Decoding is asynchronous and never blocks the status animation. Optional
@@ -74,6 +118,8 @@ export async function readOutline(url) {
 export function tintCache(refresh, read=readOutline, options){
   const cache=new Map();
   const retry = options?.delays ? options : null;
+  const maxRetries = options?.maxRetries ?? (retry ? 4 : 0);
+  const notifyOnFailure = Boolean(options?.notifyOnFailure);
   const maxCompleted = options?.maxCompleted ?? 0;
   const concurrency = options?.concurrency ?? Infinity;
   const timeoutMs = options?.timeoutMs ?? (Number.isFinite(concurrency) || retry ? 10000 : 0);
@@ -96,19 +142,36 @@ export function tintCache(refresh, read=readOutline, options){
 
   async function load(url,entry){
     activeLoads++;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
     let commands;
+    let permanent = false;
     try {
-      const reading=read(url);
-      commands=timeoutMs ? await Promise.race([
-        reading, new Promise(resolve=>{
-          entry.cancel = () => resolve(null);
-          entry.timer = setTimeout(entry.cancel, timeoutMs);
-        }),
-      ]) : await reading;
-    } catch {
-      // Image may be temporarily unavailable or blocked by CORS.
+      const reading=read(url, controller?.signal);
+      if (timeoutMs) {
+        Promise.resolve(reading).catch(() => {});
+        commands = await Promise.race([
+          reading, new Promise(resolve=>{
+            entry.cancel = () => {
+              controller?.abort();
+              resolve(null);
+            };
+            entry.timer = setTimeout(entry.cancel, timeoutMs);
+          }),
+        ]);
+      } else {
+        entry.cancel = () => {
+          controller?.abort();
+        };
+        commands = await reading;
+      }
+    } catch (error) {
+      // Image may be temporarily unavailable or permanently blocked (CORS/untraceable).
+      if (!controller?.signal.aborted && isPermanentError(error)) {
+        permanent = true;
+      }
     } finally {
       clearTimeout(entry.timer);
+      entry.timer = undefined;
       entry.cancel = undefined;
       activeLoads--;
     }
@@ -118,8 +181,12 @@ export function tintCache(refresh, read=readOutline, options){
     }
     if(commands){
       entry.commands=commands;
+      entry.failed=false;
       refresh(url);
-    } else if(retry){
+    } else if(permanent || !retry || entry.failures >= maxRetries){
+      entry.failed = true;
+      if (notifyOnFailure) refresh(url);
+    } else {
       const delay=retry.delays[Math.min(entry.failures++,retry.delays.length-1)];
       entry.timer=setTimeout(()=>schedule(url,entry),delay);
     }
@@ -155,21 +222,28 @@ export function tintCache(refresh, read=readOutline, options){
         }
         return existing.commands;
       }
-      const entry={commands:null,failures:0};
+      const entry={commands:null,failures:0,failed:false};
       cache.set(url,entry);
       schedule(url,entry);
       return null;
+    },
+    isFailed(url){
+      return Boolean(cache.get(url)?.failed);
     },
   };
 }
 
 export function tintMarker(token,dpi,commands){
   const circle=tokenCircle(token,dpi);
+  const rotation = Number.isFinite(token.rotation) ? token.rotation : 0;
+  const zIndex = Number.isFinite(token.zIndex) ? token.zIndex : 0;
+  const sx = Number.isFinite(token.scale?.x) ? token.scale.x : 1;
+  const sy = Number.isFinite(token.scale?.y) ? token.scale.y : 1;
   return {
     status:{id:TINT_ID}, token:token.id, commands,
-    position:{x:circle.x,y:circle.y}, rotation:token.rotation ?? 0,
-    scale:{x:circle.width*Math.sign(token.scale.x)/RESOLUTION,
-           y:circle.height*Math.sign(token.scale.y)/RESOLUTION},
-    zIndex:token.zIndex+9, visible:token.visible,
+    position:{x:circle.x,y:circle.y}, rotation,
+    scale:{x:circle.width*Math.sign(sx)/RESOLUTION,
+           y:circle.height*Math.sign(sy)/RESOLUTION},
+    zIndex:zIndex+9, visible:token.visible,
   };
 }
