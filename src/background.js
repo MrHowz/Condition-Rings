@@ -17,7 +17,7 @@ import { fearMarkers, FEAR_TINT_IDS } from './fear-tint.js';
 import { tintCache, tintMarker, TINT_ID } from './poison-tint.js';
 import { rimCache, rimMarkers, rimPulse, pulseOpacity, RIM_IDS, PULSE_IDS } from './paralyzed-rim.js';
 
-import { deadPortraitMarker, readDeadPortrait } from './dead-portrait.js';
+import { DEAD_PORTRAIT_ID, deadPortraitMarker } from './dead-portrait.js';
 
 const UI_SYNC_CHANNEL = `${namespace}/ui-sync`;
 const UI_CLIENT_TTL_MS = 30 * 60 * 1000;
@@ -50,9 +50,6 @@ const triggerMediaLocal = (kind) => (url) => {
   }, MEDIA_DEBOUNCE_MS);
 };
 
-const portraits = tintCache(triggerMediaLocal('portrait'), readDeadPortrait, {
-  timeoutMs: 10000, delays: [500, 2000, 15000, 60000], maxCompleted: 48, concurrency: 2,
-});
 const tints = tintCache(triggerMediaLocal('tint'), undefined, {
   maxCompleted: 48, concurrency: 2, delays: [1500, 10000, 60000],
 });
@@ -182,7 +179,8 @@ function isBadgeItem(item) {
 function isEffectItem(item) {
   if (item?.type === 'PATH') {
     const id = item.metadata?.[MARKER_CONDITION_KEY];
-    return item.metadata?.[EFFECT_KEY] === true && (id === TINT_ID || FEAR_TINT_IDS.has(id) || RIM_IDS.has(id));
+    return item.metadata?.[EFFECT_KEY] === true
+      && (id === TINT_ID || id === DEAD_PORTRAIT_ID || FEAR_TINT_IDS.has(id) || RIM_IDS.has(id));
   }
   return item?.type === 'IMAGE' && (item.layer === 'ATTACHMENT' || item.layer === 'PROP')
     && (item.metadata?.[EFFECT_KEY] === true || item.metadata?.[ORBIT_KEY] === true);
@@ -416,15 +414,12 @@ function collectLocalBadgesForToken(token, desired) {
 function retainActiveMedia() {
   const tintUrls = new Set();
   const rimUrls = new Set();
-  const portraitUrls = new Set();
   for (const media of tokenMedia.values()) {
     if (media.tint) tintUrls.add(media.tint);
     if (media.rim) rimUrls.add(media.rim);
-    if (media.portrait) portraitUrls.add(media.portrait);
   }
   tints.retain(tintUrls);
   rims.retain(rimUrls);
-  portraits.retain(portraitUrls);
 }
 
 function putDesiredEffect(desired, tokenId, marker) {
@@ -467,22 +462,17 @@ function collectLocalForToken(token, desired, now, degraded = false) {
   const url = token.image?.url;
   const readable = isReadableImageUrl(token.image);
   const media = {
-    tint: readable && (poison || fear) ? url : null,
+    tint: readable && (poison || fear || dead) ? url : null,
     rim: readable && paralyzed ? url : null,
-    portrait: readable && dead ? url : null,
   };
-  if (media.tint || media.rim || media.portrait) tokenMedia.set(token.id, media);
+  if (media.tint || media.rim) tokenMedia.set(token.id, media);
   else tokenMedia.delete(token.id);
 
-  if (dead && readable) {
-    const portrait = portraits.get(url);
-    if (portrait) {
-      const layer = deadPortraitMarker(token, sceneDpi, portrait);
-      putDesiredEffect(desired, token.id, layer);
-    }
+  const commands = readable && (poison || fear || dead) ? tints.get(url) : null;
+  if (dead && commands) {
+    const layer = deadPortraitMarker(token, sceneDpi, commands);
+    if (layer) putDesiredEffect(desired, token.id, layer);
   }
-
-  const commands = readable && (poison || fear) ? tints.get(url) : null;
   if (paralyzed) {
     let bright = false;
     if (!paralyzed.effect.staticOnly && token.visible) {
@@ -762,9 +752,21 @@ async function cleanSharedItems() {
   }
 }
 
-function renderLocalSoon(delayMs = 0) {
+function renderLocalSoon(delayMs = 0, { force = false } = {}) {
   requestedLocal = true;
-  if (!ready || localRetry !== undefined || localFailureCooldownTimer !== undefined) return;
+  if (!ready) return;
+  if (force) {
+    if (localFailureCooldownTimer !== undefined) {
+      clearTimeout(localFailureCooldownTimer);
+      localFailureCooldownTimer = undefined;
+      localFailures = 0;
+    }
+    if (localRetry !== undefined) {
+      clearTimeout(localRetry);
+      localRetry = undefined;
+    }
+  }
+  if (localRetry !== undefined || localFailureCooldownTimer !== undefined) return;
   if (delayMs > 0) {
     if (renderingLocal || localCoalesceTimer !== undefined) return;
     localCoalesceTimer = setTimeout(() => {
@@ -884,7 +886,8 @@ async function renderLocalEffects() {
       for (const item of existingItems) {
         const key = markerKey(item.attachedTo, item.metadata[MARKER_CONDITION_KEY]);
         const next = desired.get(key);
-        if (!next) {
+        const expectedType = next?.commands ? 'PATH' : 'IMAGE';
+        if (!next || item.type !== expectedType) {
           removed.push(item.id);
           continue;
         }
@@ -917,11 +920,37 @@ async function renderLocalEffects() {
             if (version !== sceneVersion || !ready) return failure;
             task.commit();
           } catch (err) {
-            if (!failure) failure = err;
+            if (task.fallback) {
+              const fallbackError = await task.fallback();
+              if (fallbackError && !failure) failure = fallbackError;
+            } else if (!failure) {
+              failure = err;
+            }
           }
         }
         return failure;
       };
+
+      const makeAddTasks = (list) => chunkArray(list).map((items) => ({
+        run: () => OBR.scene.local.addItems(items),
+        commit: () => {
+          for (const item of items) indexLocalItem(item);
+        },
+        fallback: items.length > 1 ? async () => {
+          let firstErr;
+          for (const item of items) {
+            if (version !== sceneVersion || !ready) return firstErr;
+            try {
+              await OBR.scene.local.addItems([item]);
+              if (version !== sceneVersion || !ready) return firstErr;
+              indexLocalItem(item);
+            } catch (err) {
+              if (!firstErr) firstErr = err;
+            }
+          }
+          return firstErr;
+        } : undefined,
+      }));
 
       const lanes = [];
       if (removed.length) {
@@ -930,21 +959,33 @@ async function renderLocalEffects() {
           commit: () => {
             for (const id of ids) unindexLocalItem(id);
           },
+          fallback: ids.length > 1 ? async () => {
+            let firstErr;
+            for (const id of ids) {
+              if (version !== sceneVersion || !ready) return firstErr;
+              try {
+                await OBR.scene.local.deleteItems([id]);
+                if (version !== sceneVersion || !ready) return firstErr;
+                unindexLocalItem(id);
+              } catch (err) {
+                if (!firstErr) firstErr = err;
+              }
+            }
+            return firstErr;
+          } : undefined,
         }))));
       }
-      if (added.length) {
-        lanes.push(runLane(chunkArray(added).map((items) => ({
-          run: () => OBR.scene.local.addItems(items),
-          commit: () => {
-            for (const item of items) indexLocalItem(item);
-          },
-        }))));
-      }
+      // Keep badges isolated from effects so an effect error can never block status icons.
+      const addedBadges = added.filter(isBadgeItem);
+      const addedEffects = added.filter((item) => !isBadgeItem(item));
+      if (addedBadges.length) lanes.push(runLane(makeAddTasks(addedBadges)));
+      if (addedEffects.length) lanes.push(runLane(makeAddTasks(addedEffects)));
       if (changedItems.length) {
         lanes.push(runLane(chunkArray(changedItems).map((items) => ({
+          // Use full local update here so image.url (intro -> active) and grid/layer always reload.
           run: () => OBR.scene.local.updateItems(items, (drafts) => {
             for (const draft of drafts) Object.assign(draft, updates.get(draft.id));
-          }, true),
+          }),
           commit: () => {
             for (const item of items) {
               const prev = getLocalItem(item.id);
@@ -955,33 +996,60 @@ async function renderLocalEffects() {
               }
             }
           },
+          fallback: items.length > 1 ? async () => {
+            let firstErr;
+            for (const item of items) {
+              if (version !== sceneVersion || !ready) return firstErr;
+              try {
+                await OBR.scene.local.updateItems([item], ([draft]) => {
+                  Object.assign(draft, updates.get(draft.id));
+                });
+                if (version !== sceneVersion || !ready) return firstErr;
+                const prev = getLocalItem(item.id);
+                const changes = updates.get(item.id);
+                if (prev && changes) {
+                  unindexLocalItem(item.id);
+                  indexLocalItem({ ...prev, ...changes });
+                }
+              } catch (err) {
+                if (!firstErr) firstErr = err;
+              }
+            }
+            return firstErr;
+          } : undefined,
         }))));
       }
 
+      let firstFailure;
       if (lanes.length) {
         const laneResults = await Promise.allSettled(lanes);
-        let firstFailure;
         for (const result of laneResults) {
           if (result.status === 'rejected' && !firstFailure) firstFailure = result.reason;
           else if (result.status === 'fulfilled' && result.value && !firstFailure) firstFailure = result.value;
         }
-        if (firstFailure) {
-          needsLocalResync = true;
-          throw firstFailure;
-        }
       }
       if (version !== sceneVersion || !ready) continue;
 
-      activeDegradedVideoTokens = nextDegraded;
-
+      // Always arm end-of-intro timers for intro overlays already rendered on screen.
       for (const { key, tokenId, entry, duration } of startingIntros) {
         if (intros.get(key) !== entry) continue;
+        const condId = key.slice(key.indexOf('\0') + 1);
+        const bucket = localEffectsByToken.get(tokenId);
+        const rendered = bucket && [...bucket.values()].some((it) => it.metadata?.[MARKER_CONDITION_KEY] === condId);
+        if (!rendered) continue;
         entry.timer = setTimeout(() => {
           intros.delete(key);
           dirtyLocalTokens.add(tokenId);
-          renderLocalSoon();
+          renderLocalSoon(0, { force: true });
         }, duration);
       }
+
+      if (firstFailure) {
+        needsLocalResync = true;
+        throw firstFailure;
+      }
+
+      activeDegradedVideoTokens = nextDegraded;
       localFailures = 0;
       clearTimeout(localFailureCooldownTimer);
       localFailureCooldownTimer = undefined;
@@ -1171,7 +1239,7 @@ function receiveItems(items, { notifyUi = true } = {}) {
   }
 
   if (!tokensChanged) {
-    if (sharedKeysChanged) renderLocalSoon();
+    if (sharedKeysChanged) renderLocalSoon(0, { force: true });
     return;
   }
 
@@ -1226,7 +1294,7 @@ function refreshEffects(ids, immediate = true) {
     if (token) previousEffects.set(tokenId, current);
     else previousEffects.delete(tokenId);
   }
-  if (hasDirty) renderLocalSoon(immediate ? 0 : LOCAL_COALESCE_MS);
+  if (hasDirty) renderLocalSoon(immediate ? 0 : LOCAL_COALESCE_MS, { force: immediate });
 }
 
 function syncPreviousEffectsForRole() {
@@ -1292,7 +1360,7 @@ function applyPreferences(next) {
     intros.delete(key);
   }
   allLocalDirty = true;
-  renderLocalSoon();
+  renderLocalSoon(0, { force: true });
 }
 
 function applyPersonalIcons(next) {
@@ -1302,7 +1370,7 @@ function applyPersonalIcons(next) {
   iconRevision++;
   broadcastUiUpdate({ includeTokens: false });
   allLocalDirty = true;
-  renderLocalSoon();
+  renderLocalSoon(0, { force: true });
 }
 
 async function loadScene(active) {
@@ -1362,7 +1430,6 @@ async function loadScene(active) {
   // Retain completed LRU entries across scene switches while cancelling pending retries.
   tints.retain(new Set());
   rims.retain(new Set());
-  portraits.retain(new Set());
   clearTimeout(rimTimer);
   rimTimer = undefined;
   rimClocks.clear();
@@ -1862,7 +1929,7 @@ async function register() {
       if (selectedId) void showDetails(markerDetails(selectedId));
       else void showDetails();
       allLocalDirty = true;
-      renderLocalSoon();
+      renderLocalSoon(0, { force: true });
     }
     showSelection(player.selection);
   });
@@ -1880,7 +1947,7 @@ async function register() {
       idleChecks = 0;
       void positionQuickButton();
       allLocalDirty = true;
-      renderLocalSoon();
+      renderLocalSoon(0, { force: true });
     }
   });
 
