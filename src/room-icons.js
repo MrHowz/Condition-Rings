@@ -26,15 +26,20 @@ export function iconKey(playerId) {
   return ICON_CHANNEL + '/' + playerId;
 }
 
-export function readIcons(playerId, storage) {
+export function readIconsState(playerId, storage) {
   try {
     const store = storage === undefined ? globalThis.localStorage : storage;
-    const raw = store?.getItem(iconKey(playerId));
-    if (!raw) return { ...defaults };
-    return iconSettings(JSON.parse(raw));
+    if (!store) return { layout: { ...defaults }, readable: false, stored: false };
+    const raw = store.getItem(iconKey(playerId));
+    if (!raw) return { layout: { ...defaults }, readable: true, stored: false };
+    return { layout: iconSettings(JSON.parse(raw)), readable: true, stored: true };
   } catch {
-    return { ...defaults };
+    return { layout: { ...defaults }, readable: false, stored: false };
   }
+}
+
+export function readIcons(playerId, storage) {
+  return readIconsState(playerId, storage).layout;
 }
 
 export function saveIcons(playerId, draft, storage) {

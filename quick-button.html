@@ -4,6 +4,42 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Condition Rings</title>
+    <style>
+      :root {
+        color-scheme: normal;
+        --surface: #24232f;
+        --text: #f1edf7;
+        --primary: #b9a5ef;
+        --control-line: color-mix(in srgb, var(--text) 48%, var(--surface));
+        --accent: color-mix(in srgb, var(--primary) 48%, var(--text));
+        --selected: color-mix(in srgb, var(--primary) 14%, var(--surface));
+        background: transparent;
+      }
+      :root[data-theme='light'] {
+        --surface: #fff;
+        --text: #231d30;
+        --primary: #6741a5;
+        --control-line: color-mix(in srgb, var(--text) 56%, var(--surface));
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: transparent; overflow: hidden; }
+      .quick-button {
+        display: grid;
+        place-items: center;
+        width: 100vw;
+        height: 100vh;
+        padding: 0;
+        cursor: pointer;
+        border: 1px solid var(--control-line);
+        border-radius: 50%;
+        background: color-mix(in srgb, var(--surface) 88%, var(--text));
+        box-shadow: 0 2px 8px rgb(0 0 0 / 35%);
+      }
+      .quick-button:hover { background: var(--selected); }
+      .quick-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+      .quick-button img { width: 20px; height: 20px; filter: brightness(0) invert(1); }
+      :root[data-theme='light'] .quick-button img { filter: brightness(0); }
+    </style>
   </head>
   <body class="quick-button-window">
     <button class="quick-button" type="button" aria-label="เปิดแผง Condition Rings" title="Condition Rings">

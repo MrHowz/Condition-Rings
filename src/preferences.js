@@ -45,12 +45,19 @@ export function readPreferences(validIds, storage) {
   }
 }
 
-export function writePreferences(prefs, validIds, storage) {
+export function storePreferences(prefs, validIds, storage) {
   const clean = sanitizePreferences(prefs, validIds);
   try {
-    (storage === undefined ? globalThis.localStorage : storage)?.setItem(PREFS_STORAGE_KEY, JSON.stringify(clean));
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    if (!store) return { prefs: clean, persisted: false };
+    store.setItem(PREFS_STORAGE_KEY, JSON.stringify(clean));
+    return { prefs: clean, persisted: true };
   } catch {
     // Ignore storage quota or iframe restrictions.
+    return { prefs: clean, persisted: false };
   }
-  return clean;
+}
+
+export function writePreferences(prefs, validIds, storage) {
+  return storePreferences(prefs, validIds, storage).prefs;
 }

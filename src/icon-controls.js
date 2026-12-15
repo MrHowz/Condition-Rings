@@ -1,17 +1,19 @@
-import { byId } from './conditions.js';
-import { escapeAttr } from './html.js';
+import { badgeImageUrl, byId, iconUrl } from './conditions.js';
+import { escapeAttr, escapeSelector } from './html.js';
 import { badge, conditionCard } from './view.js';
 import { stripLayout } from './panel-layout.js';
 
-export function tile(condition, status, editable, pinned, groupSize) {
+export function tile(condition, status, editable, pinned, groupSize, loadedIcons) {
   const { id, name, thai } = condition;
   const ratio = status?.ratio ?? (groupSize ? '0/' + groupSize : '');
   const action = editable ? (status && !status.partial ? 'นำออก' : 'เพิ่ม') : 'รายละเอียด';
+  const url = status ? badgeImageUrl(status) : iconUrl(id);
+  const lazy = !status && 'IntersectionObserver' in window && !loadedIcons?.has(url);
   return `<button class="tile" type="button" data-icon="${escapeAttr(id)}"
     ${editable ? `data-toggle="${escapeAttr(id)}"` : ''}
     aria-label="${escapeAttr(action + ' ' + name + ' · ' + thai + ' ' + ratio)}" aria-pressed="${status?.partial ? 'mixed' : Boolean(status)}"
     aria-description="คลิกขวาหรือกดค้างเพื่อดูรายละเอียดและปักหมุด" aria-haspopup="dialog">
-    ${badge(id, status, { lazy: !status && 'IntersectionObserver' in window })}
+    ${badge(id, status, { lazy })}
     ${status?.ratio ? `<span class="ratio">${status.ratio}</span>` : ''}
     ${pinned ? '<span class="star" aria-hidden="true">★</span>' : ''}
   </button>`;
@@ -78,7 +80,7 @@ export function setupIcons(app, getActive, state) {
     pin.dataset.pin = detailId;
     pin.textContent = pinned ? '★ เลิกปักหมุด' : '☆ ปักหมุด';
     pin.setAttribute('aria-pressed', String(pinned));
-    if (focus) (dialog.querySelector(`[data-delta="${focus}"]:enabled`) ?? pin).focus();
+    if (focus) (dialog.querySelector(`[data-delta="${escapeSelector(focus)}"]:enabled`) ?? pin).focus();
   }
 
   function open(id, source) {
@@ -91,7 +93,7 @@ export function setupIcons(app, getActive, state) {
   }
   dialog.addEventListener('close', () => {
     if (opener?.isConnected) opener.focus({ preventScroll: true });
-    else app.querySelector(`[data-icon="${detailId}"]`)?.focus({ preventScroll: true });
+    else if (detailId) app.querySelector(`[data-icon="${escapeSelector(detailId)}"]`)?.focus({ preventScroll: true });
   });
   dialog.querySelector('[data-dismiss]').onclick = () => dialog.close();
   dialog.onclick = event => {
@@ -104,10 +106,15 @@ export function setupIcons(app, getActive, state) {
   function showTip(button) {
     if (!button || dialog.open) return;
     const c = byId.get(button.dataset.icon);
-    const ratio = state.group && state.editable
-      ? getActive().find(s => s.id === c.id)?.ratio ?? '0/' + state.group.editable.length : '';
-    tip.querySelector('strong').textContent = c.name + ' · ' + c.thai + ' ' + ratio;
+    if (!c) return;
+    const status = getActive().find(s => s.id === c.id);
+    const ratio = state.group
+      ? status?.ratio ?? (state.editable ? '0/' + state.group.editable.length : '')
+      : '';
+    tip.querySelector('strong').textContent = ratio ? `${c.name} · ${c.thai} ${ratio}` : `${c.name} · ${c.thai}`;
     tip.querySelector('span').textContent = c.summary;
+    tip.style.left = '0px';
+    tip.style.top = '0px';
     tip.hidden = false;
     const rect = button.getBoundingClientRect();
     const x = rect.left + (rect.width - tip.offsetWidth) / 2;

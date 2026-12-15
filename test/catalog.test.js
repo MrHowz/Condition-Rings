@@ -65,10 +65,36 @@ test('all cards keep every effect, a mechanic heading, both names and the source
 });
 
 test('keywords remain escaped and distinguish bonuses, penalties, damage, defenses and dice', () => {
-  const html = emphasize('<i>Disadvantage Advantage Resistance Fire 1d6</i>');
+  const html = emphasize('<i>Disadvantage Advantage Resistance Fire Critical Hit 1d6</i>');
   assert.ok(!html.includes('<i>'));
-  for (const tone of ['positive','negative','defense','damage','number']) assert.ok(html.includes('rule-' + tone));
+  for (const tone of ['positive', 'negative', 'defense', 'damage', 'critical', 'number']) {
+    assert.ok(html.includes('rule-' + tone), tone);
+  }
   assert.match(html, /rule-negative">Disadvantage/);
+  assert.match(html, /rule-critical">Critical Hit/);
   assert.match(html, /rule-number">1d6/);
   assert.doesNotMatch(emphasize('Poisoned'), /strong/);
+});
+
+test('searchCatalog supports alias prefix and >=3-char substring matches without breaking short queries', () => {
+  assert.ok(find('read').includes('holding-action'));
+  assert.ok(find('radiant').includes('radiant-soul'));
+  assert.ok(find('radiant').includes('radiant-consumption'));
+  assert.ok(find('burn').includes('on-fire'));
+  assert.ok(find('blood').includes('wounded'));
+  assert.ok(find('heroic').includes('inspired'));
+
+  // Substring match inside aliases works for >= 3 characters.
+  assert.ok(find('inspiration').includes('inspired'));
+  assert.ok(find('radiance').includes('radiant-consumption'));
+  assert.ok(find('fear').includes('cause-of-fear'));
+
+  // 1-2 character queries must not spuriously match mid-word substrings.
+  assert.ok(!find('AC').includes('incapacitated'));
+  assert.ok(!find('ur').includes('on-fire'));
+  assert.ok(!find('ur').includes('hexblades-curse'));
+
+  // Exact shortcuts remain ahead of prefix matches.
+  assert.equal(find('dis')[0], 'disadvantage');
+  assert.equal(find('ma')[0], 'mage-armor');
 });

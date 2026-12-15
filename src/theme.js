@@ -12,7 +12,8 @@ export function followTheme() {
 
   OBR.onReady(() => {
     const set = (name, value) => {
-      if (typeof value === 'string' && value) root.style.setProperty(name, value);
+      if (typeof value === 'string' && value.trim()) root.style.setProperty(name, value);
+      else root.style.removeProperty(name);
     };
     const apply = (theme) => {
       if (!theme || typeof theme !== 'object') return;

@@ -1,5 +1,7 @@
 import project from '../package.json' with { type: 'json' };
-import { defaults, directions, ranges, sameLayout, ICON_CHANNEL, readIcons, saveIcons } from './room-icons.js';
+import {
+  defaults, directions, ranges, sameLayout, ICON_CHANNEL, iconSettings, readIconsState, saveIcons,
+} from './room-icons.js';
 import { ringLayout } from './model.js';
 import { statusEffects, supportsAnimation } from './status-effects.js';
 import { byId } from './conditions.js';
@@ -76,10 +78,11 @@ export function settingsPage() {
 }
 
 function preview(page, draft) {
+  const sample = page.querySelector('.layout-sample');
+  if (!sample || !sample.clientWidth || !sample.clientHeight) return;
   const width = 100;
   const size = width * (draft.size / 100);
   const slots = ringLayout({ x: 0, y: 0, width, height: width, size }, samples.length, draft);
-  const sample = page.querySelector('.layout-sample');
   const scale = Math.min(1,
     (sample.clientWidth / 2 - 4) / Math.max(...slots.map(p => Math.abs(p.x) + size / 2)),
     (sample.clientHeight / 2 - 4) / Math.max(...slots.map(p => Math.abs(p.y) + size / 2)));
@@ -91,10 +94,17 @@ function preview(page, draft) {
   });
 }
 
-export function iconControls(page, obr, changed) {
+export function iconControls(page, obr, changed, storage) {
   const demo = !obr.isAvailable;
   let playerId = demo ? 'demo' : undefined;
-  let saved = demo ? readIcons(playerId) : defaults;
+  let persisted = true;
+  let syncedFromHost = false;
+  let saved = defaults;
+  if (demo) {
+    const initial = readIconsState(playerId, storage);
+    if (!initial.readable) persisted = false;
+    saved = initial.layout;
+  }
   let draft = { ...saved };
   const fields = page.querySelector('#room-fields');
   const message = page.querySelector('#layout-message');
@@ -117,10 +127,29 @@ export function iconControls(page, obr, changed) {
     preview(page, draft);
   }
 
-  function connect() {
-    playerId = demo ? 'demo' : obr.player.id;
-    saved = readIcons(playerId);
-    draft = { ...saved };
+  function connect(id) {
+    playerId = demo ? 'demo' : (id ?? obr.player.id);
+    const { layout, readable, stored } = readIconsState(playerId, storage);
+    if (!readable) persisted = false;
+    if (readable && (stored || !syncedFromHost)) {
+      saved = layout;
+      draft = { ...saved };
+      changed(saved);
+    } else if (!syncedFromHost && persisted) {
+      saved = layout;
+      draft = { ...saved };
+      changed(saved);
+    }
+    paint();
+  }
+
+  function sync(layout) {
+    if (!layout || typeof layout !== 'object') return;
+    const clean = iconSettings(layout);
+    syncedFromHost = true;
+    const dirty = !sameLayout(saved, draft);
+    saved = clean;
+    if (!dirty) draft = { ...saved };
     changed(saved);
     paint();
   }
@@ -139,7 +168,8 @@ export function iconControls(page, obr, changed) {
   };
   save.onclick = async () => {
     if (fields.disabled || sameLayout(saved, draft)) return;
-    const { layout, persisted } = saveIcons(playerId, draft);
+    const { layout, persisted: ok } = saveIcons(playerId, draft, storage);
+    persisted = ok;
     saved = layout;
     changed(layout);
     paint();
@@ -164,18 +194,22 @@ export function iconControls(page, obr, changed) {
   details?.addEventListener('toggle', () => {
     if (details.open) hydrate(details);
   });
-  new ResizeObserver(() => preview(page, draft)).observe(sampleBox);
+  if (typeof ResizeObserver !== 'undefined' && sampleBox) {
+    new ResizeObserver(() => preview(page, draft)).observe(sampleBox);
+  }
   paint();
   return {
     connect,
+    sync,
     show() {
-      if (playerId) connect();
+      if (playerId && persisted) connect();
       hydrate(sampleBox ?? page);
       if (details?.open) hydrate(details);
       draft = { ...saved };
       message.textContent = '';
       paint();
-      page.querySelector('.settings-body').scrollTop = 0;
+      const body = page.querySelector('.settings-body');
+      if (body) body.scrollTop = 0;
     },
   };
 }

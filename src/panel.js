@@ -1,4 +1,4 @@
-import { defaults } from './room-icons.js';
+import { defaults, iconKey, readIcons } from './room-icons.js';
 import { iconControls, settingsPage } from './settings.js';
 import { summarize } from './selection.js';
 import { batchPanel, demoSelection, renderGroup } from './batch-panel.js';
@@ -6,29 +6,57 @@ import { searchCatalog } from './catalog.js';
 import { setupIcons, tile } from './icon-controls.js';
 import { panelSize } from './panel-layout.js';
 import OBR from '@owlbear-rodeo/sdk';
-import { byId, categories, conditions, mapBadgeImageUrl } from './conditions.js';
+import { badgeImageUrl, byId, categories, conditions, iconUrl, mapBadgeImageUrl } from './conditions.js';
 import {
-  PANEL, PREFS_CHANNEL, PREFS_STORAGE_KEY, STATUS_KEY, extensionIconUrl,
+  PANEL, PREFS_CHANNEL, PREFS_STORAGE_KEY, STATUS_KEY, extensionIconUrl, namespace,
 } from './constants.js';
 import { escapeAttr, escapeHtml, escapeSelector } from './html.js';
 import { canEditToken, isToken, ringLayout, statusesOf, writeStatus } from './model.js';
 import { EDIT, applyEdit } from './edits.js';
 import { editClient } from './edit-client.js';
-import { defaultEffectMode, readPreferences, writePreferences } from './preferences.js';
+import {
+  defaultEffectMode, readPreferences, sanitizePreferences, storePreferences,
+} from './preferences.js';
 import { effectiveMode, statusEffects, stillImages, supportsAnimation } from './status-effects.js';
 import { badge, conditionCard } from './view.js';
 import { followTheme } from './theme.js';
 import './style.css';
 
+const UI_SYNC_CHANNEL = `${namespace}/ui-sync`;
 const app = document.querySelector('#app');
 const demo = !OBR.isAvailable;
 const params = new URLSearchParams(location.search);
 const examples = demo && params.has('group') ? demoSelection() : [];
-const tokenIds = demo ? examples.map(t => t.id) : [...new Set(params.getAll('token').filter(Boolean))];
-const fixedToken = !demo && tokenIds[0];
-const multiple = tokenIds.length > 1;
+
+function dedupeIds(list) {
+  return [...new Set((Array.isArray(list) ? list : []).filter((id) => typeof id === 'string' && id))];
+}
+
+function readSelectionStorage(key) {
+  if (!key) return [];
+  try {
+    const raw = sessionStorage.getItem(`${namespace}/sel/${key}`);
+    return raw ? dedupeIds(JSON.parse(raw)) : [];
+  } catch {
+    return [];
+  }
+}
+
+const selKey = !demo ? params.get('sel') : null;
+let tokenIds = demo
+  ? examples.map(t => t.id)
+  : dedupeIds(selKey ? readSelectionStorage(selKey) : params.getAll('token'));
+if (!demo && selKey && !tokenIds.length) {
+  tokenIds = dedupeIds(params.getAll('token'));
+}
+const selectedIds = new Set(tokenIds);
+const isPopover = !demo && Boolean(tokenIds.length || selKey);
+const isMultiple = () => tokenIds.length > 1;
+const primaryTokenId = () => (!demo ? tokenIds[0] : undefined);
+
 let batches;
 const validConditionIds = new Set(byId.keys());
+const loadedIcons = new Set();
 const demoCell = 112;
 const example = { id: 'demo', name: 'นักเดินทางแห่ง Ten-Towns', metadata: {} };
 const preview = new URLSearchParams(location.search).get('preview');
@@ -41,8 +69,13 @@ let iconSettingsPanel;
 let iconLayout = defaults;
 let scrollSnapshot;
 let undoClear;
+let undoingClear = false;
 let noticeTimer;
 let autoFocused = false;
+let prefsSynced = false;
+let receivedSnapshot = false;
+let fallbackTriggered = false;
+let pendingPrefsPatch;
 
 let highlightedId;
 let searchMatches = [];
@@ -90,7 +123,7 @@ function setup() {
           <button class="icon-btn settings-toggle" id="settings-toggle" type="button" aria-expanded="false" aria-controls="settings-page" aria-label="ตั้งค่า" title="ตั้งค่า">
             <span aria-hidden="true">⚙</span>
           </button>
-          ${fixedToken ? '<button class="icon-btn close" type="button" aria-label="ปิดแผง" title="ปิดแผง">×</button>' : ''}
+          ${isPopover ? '<button class="icon-btn close" type="button" aria-label="ปิดแผง" title="ปิดแผง">×</button>' : ''}
         </div>
       </header>
       ${settingsPage()}
@@ -142,13 +175,13 @@ function setup() {
 
   if (demo) {
     const switcher = document.createElement('a');
-    switcher.href = multiple ? '/' : '/?group=1';
-    switcher.textContent = multiple ? 'ลองโทเคนเดียว' : 'ลองหลายโทเคน';
+    switcher.href = isMultiple() ? '/' : '/?group=1';
+    switcher.textContent = isMultiple() ? 'ลองโทเคนเดียว' : 'ลองหลายโทเคน';
     app.querySelector('.board-heading').append(switcher);
   }
   iconSettingsPanel = iconControls(document.querySelector('#settings-page'), OBR, layout => {
     iconLayout = layout;
-    if (demo && !multiple) renderMap(activeStatuses());
+    if (demo && !isMultiple()) renderMap(activeStatuses());
   });
   if (demo) iconSettingsPanel.connect();
   icons = setupIcons(app, activeStatuses, state);
@@ -177,31 +210,24 @@ function setup() {
       void changeCondition(highlightedId, enabled);
       return;
     }
-    const directions = { ArrowUp: -1, ArrowDown: 1 };
-    if (state.prefs.view === 'grid') {
-      const grid = document.querySelector('#conditions .tiles');
-      if (!grid) return;
-      const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').length;
-      Object.assign(directions, { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns });
-    }
-    const step = directions[event.key];
+    // Keep ArrowLeft/ArrowRight free for cursor editing inside #search in Grid View too.
+    const step = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
     if (!step || !searchMatches.length) return;
     event.preventDefault();
     const from = searchMatches.findIndex(c => c.id === highlightedId);
-    let next = from + step;
-    if (Math.abs(step) > 1 && (next < 0 || next >= searchMatches.length)) next = from + Math.sign(step);
-    highlight(searchMatches[Math.max(0, Math.min(next, searchMatches.length - 1))].id, true);
+    const next = from < 0 ? 0 : Math.max(0, Math.min(from + step, searchMatches.length - 1));
+    highlight(searchMatches[next].id, true);
   });
 
   document.querySelector('#individual-effects').addEventListener('change', event => {
     const id = event.target.dataset.effectId;
     if (!statusEffects.has(id)) return;
     savePreferences({ effectOverrides: { ...state.prefs.effectOverrides, [id]: event.target.value } });
-    if (demo && !multiple) renderEffects(activeStatuses());
+    if (demo && !isMultiple()) renderEffects(activeStatuses());
   });
   document.querySelector('#reset-effects').onclick = () => {
     savePreferences({ effectMode: defaultEffectMode(), effectOverrides: {} });
-    if (demo && !multiple) renderEffects(activeStatuses());
+    if (demo && !isMultiple()) renderEffects(activeStatuses());
   };
   document.querySelector('#hide-legacy').addEventListener('change', (event) => {
     savePreferences({ hideLegacy: event.target.checked });
@@ -210,31 +236,37 @@ function setup() {
 
   document.addEventListener('keydown', handleKeydown);
   window.addEventListener('storage', (event) => {
-    if (event.key !== PREFS_STORAGE_KEY && event.key !== null) return;
-    const oldView = state.prefs.view;
-    state.prefs = readPreferences(validConditionIds);
-    if (oldView !== state.prefs.view) {
-      state.condition = undefined;
-      void fitPanel();
+    if (event.key === PREFS_STORAGE_KEY || event.key === null) {
+      applyIncomingPreferences(readPreferences(validConditionIds));
     }
-    syncSettingsUi();
-    renderCatalog();
-    icons.refreshDialog();
-    if (demo && !multiple) renderEffects(activeStatuses());
+    const activePlayerId = demo ? 'demo' : (player?.id ?? (OBR.isAvailable ? OBR.player.id : undefined));
+    if (activePlayerId && (event.key === iconKey(activePlayerId) || event.key === null)) {
+      iconSettingsPanel.sync(readIcons(activePlayerId));
+    }
   });
 
+  app.addEventListener('load', (event) => {
+    const img = event.target;
+    if (img instanceof HTMLImageElement && img.classList.contains('badge')) {
+      const raw = img.getAttribute('src');
+      if (raw) loadedIcons.add(raw);
+      if (img.src) loadedIcons.add(img.src);
+    }
+  }, true);
   app.addEventListener('click', handleClick);
   if ('IntersectionObserver' in window) {
     catalogImages = new IntersectionObserver((entries, observer) => {
       for (const { isIntersecting, target } of entries) {
         if (!isIntersecting || !target.isConnected || !target.dataset.src) continue;
-        target.src = target.dataset.src;
+        const src = target.dataset.src;
+        loadedIcons.add(src);
+        target.src = src;
         delete target.dataset.src;
         observer.unobserve(target);
       }
     }, { root: document.querySelector('#panel-content'), rootMargin: '112px 0px' });
   }
-  if (demo && !multiple) setupDrag();
+  if (demo && !isMultiple()) setupDrag();
   syncSettingsUi();
   if (examples.length) applyToken();
   else render();
@@ -255,17 +287,57 @@ function handleKeydown(event) {
     document.querySelector('#panel-content').scrollTop = 0;
     return;
   }
-  if (!demo && fixedToken) {
+  if (!demo && isPopover) {
     event.preventDefault();
     void OBR.popover.close(PANEL);
   }
 }
 
+function samePrefs(a, b) {
+  if (!a || !b) return false;
+  if (a.effectMode !== b.effectMode || a.hideLegacy !== b.hideLegacy || a.view !== b.view) return false;
+  if (a.pinned.length !== b.pinned.length || a.pinned.some((id, index) => id !== b.pinned[index])) return false;
+  const aKeys = Object.keys(a.effectOverrides);
+  const bKeys = Object.keys(b.effectOverrides);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key) => a.effectOverrides[key] === b.effectOverrides[key]);
+}
+
+function applyIncomingPreferences(raw, { mergePending = false } = {}) {
+  const sanitized = sanitizePreferences(raw, validConditionIds);
+  const next = mergePending && pendingPrefsPatch
+    ? sanitizePreferences({ ...sanitized, ...pendingPrefsPatch }, validConditionIds)
+    : sanitized;
+  if (samePrefs(state.prefs, next)) return;
+  const oldView = state.prefs.view;
+  state.prefs = next;
+  if (oldView !== state.prefs.view) {
+    state.condition = undefined;
+    void fitPanel();
+  }
+  syncSettingsUi();
+  renderCatalog();
+  icons.refreshDialog();
+  if (demo && !isMultiple()) renderEffects(activeStatuses());
+}
+
 function savePreferences(patch) {
-  state.prefs = writePreferences({ ...state.prefs, ...patch }, validConditionIds);
+  const { prefs, persisted } = storePreferences({ ...state.prefs, ...patch }, validConditionIds);
+  state.prefs = prefs;
+  const cleanPatch = {};
+  for (const key of Object.keys(patch)) {
+    if (key in prefs) cleanPatch[key] = prefs[key];
+  }
+  if (!prefsSynced) {
+    pendingPrefsPatch = { ...pendingPrefsPatch, ...cleanPatch };
+  }
   syncSettingsUi();
   if (!demo && OBR.isAvailable) {
-    void OBR.broadcast.sendMessage(PREFS_CHANNEL, state.prefs, { destination: 'LOCAL' }).catch(() => {});
+    void OBR.broadcast.sendMessage(UI_SYNC_CHANNEL, { kind: 'prefs-patch', patch: cleanPatch }, { destination: 'LOCAL' }).catch(() => {});
+    const touchedEffects = 'effectMode' in cleanPatch || 'effectOverrides' in cleanPatch;
+    if (persisted || (fallbackTriggered && !receivedSnapshot && touchedEffects)) {
+      void OBR.broadcast.sendMessage(PREFS_CHANNEL, state.prefs, { destination: 'LOCAL' }).catch(() => {});
+    }
   }
 }
 
@@ -286,7 +358,9 @@ function showSettings(open) {
   } else {
     icons.refresh();
     document.querySelector('#settings-toggle').focus({ preventScroll: true });
-    search.setSelectionRange(scrollSnapshot.start, scrollSnapshot.end);
+    if (document.activeElement === search && scrollSnapshot?.start != null && scrollSnapshot?.end != null) {
+      search.setSelectionRange(scrollSnapshot.start, scrollSnapshot.end);
+    }
     const saved = scrollSnapshot;
     // The host resizes the iframe after the menu becomes visible. Until
     // then a taller settings viewport can clamp a list near its bottom.
@@ -311,7 +385,7 @@ function showSettings(open) {
 }
 
 async function fitPanel() {
-  if (demo || !fixedToken) return;
+  if (demo || !isPopover) return;
   try {
     const [width, height] = await Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight()]);
     const size = panelSize(state.settingsOpen ? 'settings' : state.prefs.view, width, height);
@@ -361,13 +435,13 @@ function tokenStatusHeading() {
   if (state.token) return state.token.name || 'โทเคน';
   if (state.connecting) return 'กำลังเชื่อมต่อฉาก…';
   if (!state.sceneReady) return 'เปิดฉากใน Owlbear Rodeo ก่อน';
-  if (fixedToken) return 'ไม่พบโทเคนนี้ในฉากแล้ว';
+  if (isPopover) return 'ไม่พบโทเคนนี้ในฉากแล้ว';
   return 'เลือกโทเคนหนึ่งตัวบนแผนที่';
 }
 
 function render() {
   const focused = document.activeElement;
-  const { read, toggle, delta, pin } = focused?.dataset ?? {};
+  const { read, toggle, delta, pin, icon, remove } = focused?.dataset ?? {};
   const inDialog = Boolean(focused?.closest('#icon-detail'));
   const pinnedShortcut = focused?.closest('.shortcuts');
   const keyboardFocus = Boolean(focused?.matches?.(':focus-visible'));
@@ -386,7 +460,7 @@ function render() {
   renderGroup(state.group);
   icons.refresh();
   renderCatalog();
-  if (demo && !multiple) renderMap(active);
+  if (demo && !isMultiple()) renderMap(active);
 
   if (state.token && !autoFocused) {
     autoFocused = true;
@@ -398,9 +472,16 @@ function render() {
 
   if (focused && document.activeElement !== focused) {
     const replacement = inDialog ? undefined
+      : remove ? app.querySelector(`[data-remove="${escapeSelector(remove)}"]`) ?? app.querySelector('[data-remove]') ?? document.querySelector('#search')
       : read ? app.querySelector(`[data-read="${escapeSelector(read)}"]`)
       : pin ? app.querySelector(`[data-pin="${escapeSelector(pin)}"]`) ?? app.querySelector(`[data-read="${escapeSelector(pin)}"]`)
-      : toggle ? app.querySelector(`.catalog-group${pinnedShortcut ? ".shortcuts" : ":not(.shortcuts)"} [data-toggle="${escapeSelector(toggle)}"]`) ?? app.querySelector(`[data-read="${escapeSelector(toggle)}"]`) ?? document.querySelector("#category")
+      : toggle ? app.querySelector(`.catalog-group${pinnedShortcut ? '.shortcuts' : ':not(.shortcuts)'} [data-toggle="${escapeSelector(toggle)}"]`)
+        ?? app.querySelector(`[data-icon="${escapeSelector(toggle)}"]`)
+        ?? app.querySelector(`[data-read="${escapeSelector(toggle)}"]`)
+        ?? document.querySelector('#category')
+      : icon ? app.querySelector(`.catalog-group${pinnedShortcut ? '.shortcuts' : ':not(.shortcuts)'} [data-icon="${escapeSelector(icon)}"]`)
+        ?? app.querySelector(`[data-icon="${escapeSelector(icon)}"]`)
+        ?? document.querySelector('#category')
       : delta ? app.querySelector(`[data-delta="${escapeSelector(delta)}"]:enabled`) ?? app.querySelector('[data-delta]:enabled') ?? app.querySelector('[data-read="exhaustion"]')
       : undefined;
     replacement?.focus({ preventScroll: !keyboardFocus });
@@ -432,7 +513,11 @@ function renderCatalog() {
     catalogImages?.disconnect();
     searchMatches = [];
     highlightedId = undefined;
-    list.replaceChildren();
+    if (isMultiple() && state.group && !state.group.visible.length) {
+      list.innerHTML = '<p class="empty">ไม่พบโทเคนที่มองเห็นได้ในกลุ่มที่เลือกแล้ว</p>';
+    } else {
+      list.replaceChildren();
+    }
     return;
   }
   const query = document.querySelector('#search').value.trim();
@@ -473,7 +558,7 @@ function renderCatalog() {
       if (row?.key !== key) {
         const wrapper = document.createElement('div');
         wrapper.innerHTML = grid || shortcuts
-          ? tile(condition, status, state.editable, pinned, state.group?.editable.length)
+          ? tile(condition, status, state.editable, pinned, state.group?.editable.length, loadedIcons)
           : catalogRow(condition, status, pinned);
         const element = wrapper.firstElementChild;
         if (!rebuild) {
@@ -520,10 +605,12 @@ function catalogRow(condition, status, pinned) {
   const ratio = status?.ratio ?? (state.group && state.editable ? '0/' + state.group.editable.length : '');
   const label = `${remove ? 'นำออก' : 'เพิ่ม'} ${thai} ${ratio}`;
   const pinLabel = `${pinned ? 'เลิกปักหมุด' : 'ปักหมุด'} ${thai}`;
+  const url = status ? badgeImageUrl(status) : iconUrl(id);
+  const lazy = Boolean(catalogImages) && !status && !loadedIcons.has(url);
   return `<div class="catalog-entry">
     <div class="condition-row ${status ? 'active' : ''} ${status?.partial ? 'partial' : ''}">
       <button type="button" class="read" data-read="${safeId}" aria-controls="info-${safeId}" aria-expanded="${expanded}">
-        ${badge(id, status, { lazy: Boolean(catalogImages) && !status })}
+        ${badge(id, status, { lazy })}
         <span><strong lang="en">${escapeHtml(name)}</strong><small>${escapeHtml(thai)}${status?.level ? ` · ระดับ ${status.level}` : ''}</small></span>
         ${ratio ? `<span class="ratio">${ratio}</span>` : ''}
         <span class="row-chevron" aria-hidden="true"></span>
@@ -533,7 +620,7 @@ function catalogRow(condition, status, pinned) {
     </div>
     <div id="info-${safeId}" class="inline-detail" ${expanded ? '' : 'hidden'}>
       ${expanded ? conditionCard(condition, status) : ''}
-      ${expanded && !multiple && status?.level && state.editable ? `<div class="stepper" aria-label="ปรับระดับอ่อนล้า">
+      ${expanded && !isMultiple() && status?.level && state.editable ? `<div class="stepper" aria-label="ปรับระดับอ่อนล้า">
         <span>ระดับอ่อนล้า</span>
         <button type="button" data-delta="-1" aria-label="ลดระดับอ่อนล้า" ${status.level === 1 ? 'disabled' : ''}>−</button>
         <b>${status.level}</b>
@@ -708,11 +795,11 @@ function setupDrag() {
 }
 
 function clearUndoBanner() {
-  if (undoClear?.timer) clearTimeout(undoClear.timer);
   undoClear = undefined;
+  undoingClear = false;
 }
 
-function announce(text, { tone = 'info', undoLabel = '', autoClearMs = 0 } = {}) {
+function announce(text, { tone = 'info', undoLabel = '', autoClearMs = 0, onExpire } = {}) {
   clearTimeout(noticeTimer);
   noticeTimer = undefined;
   if (!undoLabel) clearUndoBanner();
@@ -732,24 +819,29 @@ function announce(text, { tone = 'info', undoLabel = '', autoClearMs = 0 } = {})
   message.hidden = false;
 
   if (autoClearMs > 0) {
-    noticeTimer = setTimeout(() => announce(''), autoClearMs);
+    noticeTimer = setTimeout(() => {
+      noticeTimer = undefined;
+      onExpire?.();
+      announce('');
+    }, autoClearMs);
   }
 }
 
 function showUndoClear(tokenId, previousStatuses, clearKey) {
   clearUndoBanner();
-  const timer = setTimeout(() => {
-    undoClear = undefined;
-    announce('');
-  }, 5000);
-  undoClear = { tokenId, statuses: previousStatuses, clearKey, timer };
-  announce(`ล้าง ${previousStatuses.length} สถานะแล้ว`, { undoLabel: 'เลิกทำ (Undo)' });
+  const current = { tokenId, statuses: previousStatuses, clearKey };
+  undoClear = current;
+  announce(`ล้าง ${previousStatuses.length} สถานะแล้ว`, {
+    undoLabel: 'เลิกทำ (Undo)',
+    autoClearMs: 5000,
+    onExpire: () => { if (undoClear === current) undoClear = undefined; },
+  });
 }
 
 const latest = new Map(examples.map(t => [t.id, t]));
 let queuedRedraw = false;
 function scheduleRedraw() {
-  if (!multiple) return applyToken();
+  if (!isMultiple()) return applyToken();
   if (queuedRedraw) return;
   queuedRedraw = true;
   queueMicrotask(() => {
@@ -757,13 +849,20 @@ function scheduleRedraw() {
     applyToken();
   });
 }
-const edits = editClient(id => latest.get(id), (token, id) => latest.set(id, token), scheduleRedraw);
+const edits = editClient(
+  id => latest.get(id),
+  (token, id) => {
+    if (token) latest.set(id, token);
+    else latest.delete(id);
+  },
+  scheduleRedraw,
+);
 
-async function submit(change, tokenId = fixedToken) {
+async function submit(change, tokenId = primaryTokenId()) {
   if (demo) {
     const op = { ...change, key: crypto.randomUUID() };
-    const affected = applyEdit(multiple ? latest.get(tokenId) : example, op);
-    if (multiple) scheduleRedraw();
+    const affected = applyEdit(isMultiple() ? latest.get(tokenId) : example, op);
+    if (isMultiple()) scheduleRedraw();
     else render();
     return { key: op.key, affected };
   }
@@ -772,29 +871,38 @@ async function submit(change, tokenId = fixedToken) {
 
 async function changeCondition(id, enabled, delta) {
   if (!state.token || !state.editable) return;
-  if (multiple) return batches.change({ kind: 'set', id, enabled });
+  if (isMultiple()) return batches.change({ kind: 'set', id, enabled });
   const version = refreshVersion;
   if (!undoClear) announce('');
   try {
     await submit(delta ? { kind: 'step', id, delta } : { kind: 'set', id, enabled });
   } catch (error) {
     console.error('Condition Rings', error);
-    if (version === refreshVersion) announce('บันทึกสถานะไม่ได้ กรุณาลองอีกครั้ง', {
-      tone: 'error', undoLabel: undoClear ? 'เลิกทำ (Undo)' : '',
-    });
+    if (version === refreshVersion) {
+      const current = undoClear;
+      announce('บันทึกสถานะไม่ได้ กรุณาลองอีกครั้ง', {
+        tone: 'error',
+        undoLabel: current ? 'เลิกทำ (Undo)' : '',
+        autoClearMs: current ? 5000 : 0,
+        onExpire: current ? () => { if (undoClear === current) undoClear = undefined; } : undefined,
+      });
+    }
   }
 }
 
 async function clearAllConditions() {
   if (!state.token || !state.editable || !activeStatuses().length) return;
   const tokenId = state.token.id;
+  const expected = statusesOf(state.token);
+  if (!expected.length) return;
   const version = refreshVersion;
   state.condition = undefined;
   announce('');
   try {
-    const result = await submit({ kind: 'clear' });
+    const result = await submit({ kind: 'clear', expected });
     if (version !== refreshVersion || state.token?.id !== tokenId) return;
     if (result.affected.length) showUndoClear(tokenId, result.affected, result.key);
+    else announce('สถานะเปลี่ยนไปแล้ว จึงไม่ได้ล้าง', { autoClearMs: 3000 });
   } catch (error) {
     console.error('Condition Rings', error);
     if (version === refreshVersion) announce('ล้างสถานะไม่ได้ ลองใหม่อีกครั้ง', { tone: 'error' });
@@ -802,19 +910,31 @@ async function clearAllConditions() {
 }
 
 async function undoClearAll() {
-  if (!undoClear || !state.editable || undoClear.tokenId !== state.token?.id) return;
-  const { statuses, clearKey } = undoClear;
+  if (!undoClear || undoingClear || !state.editable || undoClear.tokenId !== state.token?.id) return;
+  const current = undoClear;
+  const { statuses, clearKey } = current;
   const version = refreshVersion;
-  announce('');
+  undoingClear = true;
+  announce('กำลังกู้คืนสถานะ…', { undoLabel: 'เลิกทำ (Undo)' });
   try {
     const { affected } = await submit({ kind: 'undo', clearKey, entries: statuses });
+    if (undoClear === current) undoClear = undefined;
     if (version !== refreshVersion) return;
     const skipped = statuses.length - affected.length;
     announce(`กู้คืน ${affected.length} สถานะแล้ว` + (skipped ? ` ข้าม ${skipped} ที่เปลี่ยนแล้ว` : ''),
       { autoClearMs: 2500 });
   } catch (error) {
     console.error('Condition Rings', error);
-    if (version === refreshVersion) announce('กู้คืนสถานะไม่ได้ ลองใหม่อีกครั้ง', { tone: 'error' });
+    if (version === refreshVersion && undoClear === current) {
+      announce('กู้คืนสถานะไม่ได้ ลองใหม่อีกครั้ง', {
+        tone: 'error',
+        undoLabel: 'เลิกทำ (Undo)',
+        autoClearMs: 5000,
+        onExpire: () => { if (undoClear === current) undoClear = undefined; },
+      });
+    }
+  } finally {
+    undoingClear = false;
   }
 }
 
@@ -868,9 +988,9 @@ function handleClick(event) {
     showSettings(!state.settingsOpen);
   } else if (effectMode) {
     savePreferences({ effectMode });
-    if (demo && !multiple) renderEffects(activeStatuses());
+    if (demo && !isMultiple()) renderEffects(activeStatuses());
   } else if (undo === 'clear') {
-    if (multiple) void batches.undo();
+    if (isMultiple()) void batches.undo();
     else void undoClearAll();
   } else if (pin) {
     togglePin(pin);
@@ -885,7 +1005,7 @@ function handleClick(event) {
     render();
     if (state.condition) app.querySelector(`[data-read="${escapeSelector(state.condition)}"]`)?.scrollIntoView({ block: 'nearest' });
   } else if (clear) {
-    if (multiple) batches.change({ kind: 'clear' });
+    if (isMultiple()) batches.change({ kind: 'clear' });
     else void clearAllConditions();
   } else if (toggle) {
     const enabled = shouldAdd(toggle);
@@ -946,18 +1066,33 @@ function sameGroupSnapshot(a, b) {
 let groupSnapshot;
 let itemsRevision = 0;
 let refreshVersion = 0;
+let activeRefresh = Promise.resolve();
+let syncedSceneVersion;
 let lastRenderedSceneReady = false;
 let lastRenderedConnecting = !demo;
 let player = demo ? { id: 'me', role: 'PLAYER' } : undefined;
 
+function setTokenIds(nextIds) {
+  const unique = dedupeIds(nextIds);
+  if (!unique.length) return false;
+  const same = unique.length === tokenIds.length && unique.every((id, index) => id === tokenIds[index]);
+  if (same) return false;
+  tokenIds = unique;
+  selectedIds.clear();
+  for (const id of tokenIds) selectedIds.add(id);
+  groupSnapshot = undefined;
+  return true;
+}
+
 function applyToken() {
   if (state.connecting) return;
-  if (multiple) {
+  if (isMultiple()) {
     const tokens = state.sceneReady ? tokenIds.map(id => edits.preview(id)) : [];
     const group = summarize(tokens, tokenIds.length, player);
     state.group = state.sceneReady ? group : undefined;
     state.token = group.visible[0];
     state.editable = group.editable.length > 0;
+    batches.sync(state.group);
     const nextSnapshot = {
       sceneReady: state.sceneReady,
       visible: group.visible.map(t => ({ id: t.id, statuses: statusesOf(t) })),
@@ -969,9 +1104,10 @@ function applyToken() {
     }
     return;
   }
-  const latestToken = latest.get(fixedToken);
+  const targetId = primaryTokenId();
+  const latestToken = latest.get(targetId);
   const token = state.sceneReady && isToken(latestToken)
-    && (latestToken.visible || player?.role === 'GM') ? edits.preview(fixedToken) : undefined;
+    && (latestToken.visible || player?.role === 'GM') ? edits.preview(targetId) : undefined;
   const previous = state.token;
   const editable = canEditToken(token, player);
   const sceneReadyChanged = lastRenderedSceneReady !== state.sceneReady;
@@ -996,48 +1132,203 @@ async function refreshScene(active) {
   const revision = itemsRevision;
   state.sceneReady = active;
   edits.reset();
-  if (multiple) batches.reset();
+  if (isMultiple()) batches.reset();
   latest.clear();
-  if (active && fixedToken) {
+  if (active && selKey && !tokenIds.length) {
+    try {
+      const selected = await OBR.player.getSelection();
+      if (version !== refreshVersion) return;
+      if (selected?.length) setTokenIds(selected);
+    } catch {
+      // Ignore selection fallback failure; snapshot from background may still populate tokenIds.
+    }
+  }
+  if (active && tokenIds.length) {
     const tokens = await OBR.scene.items.getItems(tokenIds);
     if (version !== refreshVersion) return;
-    if (revision === itemsRevision) for (const token of tokens) latest.set(token.id, token);
+    // Do not discard getItems() results if an empty teardown snapshot arrived mid-load.
+    if (revision === itemsRevision || (latest.size === 0 && tokens.length > 0)) {
+      for (const token of tokens) {
+        if (selectedIds.has(token.id)) latest.set(token.id, token);
+      }
+    }
   }
   applyToken();
 }
 
+function runRefreshScene(active) {
+  const promise = refreshScene(active);
+  activeRefresh = promise.catch(() => {});
+  return promise;
+}
+
+function applySyncedTokens(tokens) {
+  const next = new Map();
+  for (const item of tokens) {
+    if (item?.id && selectedIds.has(item.id)) next.set(item.id, item);
+  }
+  let changed = next.size !== latest.size;
+  if (!changed) {
+    for (const [id, item] of next) {
+      if (!samePanelToken(latest.get(id), item)) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!changed) return false;
+  latest.clear();
+  for (const [id, item] of next) latest.set(id, item);
+  return true;
+}
+
 async function connect() {
   iconSettingsPanel.connect();
-  const selectedIds = new Set(tokenIds);
+  const clientId = crypto.randomUUID();
+  let resolveInitial;
+  let initialSettled = false;
+  let fallbackTimer;
+  let resubscribeTimer;
+
+  const finishInitial = () => {
+    if (initialSettled) return;
+    initialSettled = true;
+    clearTimeout(fallbackTimer);
+    resolveInitial?.();
+  };
+  const initialSync = new Promise((resolve) => {
+    resolveInitial = resolve;
+  });
+
+  const sendSubscribe = () => OBR.broadcast.sendMessage(UI_SYNC_CHANNEL, {
+    kind: 'subscribe',
+    clientId,
+    tokenIds,
+    selKey,
+  }, { destination: 'LOCAL' }).catch(() => {});
+
+  let unsubscribed = false;
+  const sendUnsubscribe = () => {
+    if (unsubscribed) return;
+    unsubscribed = true;
+    clearTimeout(fallbackTimer);
+    clearTimeout(resubscribeTimer);
+    void OBR.broadcast.sendMessage(UI_SYNC_CHANNEL, {
+      kind: 'unsubscribe',
+      clientId,
+    }, { destination: 'LOCAL' }).catch(() => {});
+  };
+  window.addEventListener('pagehide', sendUnsubscribe);
+  window.addEventListener('beforeunload', sendUnsubscribe);
+
+  const applySyncMessage = (data, isSnapshot) => {
+    let tokenChanged = false;
+    if (isSnapshot && Array.isArray(data.tokenIds) && data.tokenIds.length && (selKey || !tokenIds.length)) {
+      if (setTokenIds(data.tokenIds)) tokenChanged = true;
+    }
+
+    if (typeof data.sceneVersion === 'number') {
+      if (syncedSceneVersion !== undefined && data.sceneVersion !== syncedSceneVersion) {
+        refreshVersion++;
+        edits.reset();
+        if (isMultiple()) batches.reset();
+        latest.clear();
+        tokenChanged = true;
+      }
+      syncedSceneVersion = data.sceneVersion;
+    }
+
+    if (typeof data.ready === 'boolean') {
+      if (state.sceneReady !== data.ready) tokenChanged = true;
+      state.sceneReady = data.ready;
+      if (!data.ready) {
+        edits.reset();
+        if (isMultiple()) batches.reset();
+        if (latest.size) {
+          latest.clear();
+          tokenChanged = true;
+        }
+      }
+    }
+
+    if (data.prefs && typeof data.prefs === 'object') {
+      const hadPending = Boolean(pendingPrefsPatch);
+      prefsSynced = true;
+      applyIncomingPreferences(data.prefs, { mergePending: isSnapshot && hadPending });
+      if (isSnapshot && hadPending) {
+        const patch = pendingPrefsPatch;
+        pendingPrefsPatch = undefined;
+        void OBR.broadcast.sendMessage(UI_SYNC_CHANNEL, { kind: 'prefs-patch', patch }, { destination: 'LOCAL' }).catch(() => {});
+      } else if (!isSnapshot) {
+        pendingPrefsPatch = undefined;
+      }
+    }
+
+    if (data.personalIcons && typeof data.personalIcons === 'object') {
+      iconSettingsPanel.sync(data.personalIcons);
+    }
+
+    if (Array.isArray(data.tokens) && state.sceneReady) {
+      if (data.tokens.length > 0 || latest.size > 0) itemsRevision++;
+      if (applySyncedTokens(data.tokens)) tokenChanged = true;
+    }
+
+    if (tokenChanged) scheduleRedraw();
+  };
+
+  OBR.broadcast.onMessage(UI_SYNC_CHANNEL, ({ data }) => {
+    if (!data || typeof data !== 'object') return;
+    if (data.kind === 'snapshot') {
+      if (data.to !== clientId) return;
+      receivedSnapshot = true;
+      clearTimeout(resubscribeTimer);
+      applySyncMessage(data, true);
+      finishInitial();
+      return;
+    }
+    if (data.kind === 'update') {
+      if (receivedSnapshot || initialSettled) clearTimeout(resubscribeTimer);
+      applySyncMessage(data, false);
+    }
+  });
+
   OBR.player.onChange((currentPlayer) => {
     player = currentPlayer;
     applyToken();
   });
-  OBR.scene.items.onChange((items) => {
-    itemsRevision++;
-    const next = new Map();
-    for (const item of items) if (selectedIds.has(item.id)) next.set(item.id, item);
-    let changed = next.size !== latest.size;
-    if (!changed) {
-      for (const [id, item] of next) {
-        if (!samePanelToken(latest.get(id), item)) {
-          changed = true;
-          break;
-        }
-      }
-    }
-    if (!changed) return;
-    latest.clear();
-    for (const [id, item] of next) latest.set(id, item);
-    scheduleRedraw();
+
+  OBR.scene.onReadyChange((active) => {
+    if (active) void sendSubscribe();
+    void runRefreshScene(active).catch(connectionError);
   });
-  OBR.scene.onReadyChange((active) => void refreshScene(active).catch(connectionError));
-  const version = refreshVersion;
+
+  fallbackTimer = setTimeout(() => {
+    if (receivedSnapshot) return;
+    fallbackTriggered = true;
+    resubscribeTimer = setTimeout(() => {
+      if (!receivedSnapshot && !unsubscribed) void sendSubscribe();
+    }, 1000);
+    const version = refreshVersion;
+    void OBR.scene.isReady()
+      .then((ready) => (version === refreshVersion && !receivedSnapshot ? runRefreshScene(ready) : undefined))
+      .catch(connectionError)
+      .finally(finishInitial);
+  }, 250);
+
+  void sendSubscribe();
+
   const [role] = await Promise.all([
     OBR.player.getRole(),
-    OBR.scene.isReady().then((ready) => version === refreshVersion ? refreshScene(ready) : undefined),
+    initialSync,
   ]);
   player ??= { id: OBR.player.id, role };
+
+  let awaited;
+  while (awaited !== activeRefresh) {
+    awaited = activeRefresh;
+    await awaited;
+  }
+
   state.connecting = false;
   applyToken();
 }

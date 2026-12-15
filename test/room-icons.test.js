@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ICON_CHANNEL, defaults, iconKey, iconSettings, readIcons, saveIcons, sameLayout } from '../src/room-icons.js';
+import {
+  ICON_CHANNEL, defaults, iconKey, iconSettings, readIcons, readIconsState, saveIcons, sameLayout,
+} from '../src/room-icons.js';
+import { iconControls } from '../src/settings.js';
 import { ringLayout, writeStatus } from '../src/model.js';
 import { tokenMarkers } from '../src/marker-layout.js';
 import { panelSize } from '../src/panel-layout.js';
@@ -112,4 +115,105 @@ test('corrupt or blocked storage safely falls back to defaults without throwing'
   const nullSave = saveIcons('player-a', { ...defaults, size: 22 }, null);
   assert.equal(nullSave.persisted, false);
   assert.deepEqual(nullSave.layout, { ...defaults, size: 22 });
+
+  assert.deepEqual(readIconsState('player-a', blocked), { layout: { ...defaults }, readable: false, stored: false });
+  assert.deepEqual(readIconsState('player-a', memoryStorage()), { layout: { ...defaults }, readable: true, stored: false });
+});
+
+function createMockSettingsPage() {
+  const listeners = new Map();
+  const makeEl = (extra = {}) => ({
+    disabled: false,
+    hidden: false,
+    value: '',
+    textContent: '',
+    scrollTop: 0,
+    clientWidth: 0,
+    clientHeight: 0,
+    dataset: {},
+    style: {},
+    onclick: null,
+    addEventListener(type, fn) {
+      if (!listeners.has(this)) listeners.set(this, new Map());
+      listeners.get(this).set(type, fn);
+    },
+    dispatch(type, event) {
+      listeners.get(this)?.get(type)?.(event);
+    },
+    querySelectorAll() { return []; },
+    ...extra,
+  });
+
+  const keys = ['size', 'gap', 'distance', 'start'];
+  const inputs = keys.map((key) => makeEl({ id: `layout-${key}`, dataset: { layoutKey: key } }));
+  const outputs = new Map(keys.slice(0, 3).map((key) => [`output[for="layout-${key}"]`, makeEl()]));
+  const fields = makeEl({
+    querySelectorAll(sel) { return sel === '[data-layout-key]' ? inputs : []; },
+    querySelector(sel) { return outputs.get(sel) ?? null; },
+  });
+  const elements = {
+    '#room-fields': fields,
+    '#layout-message': makeEl(),
+    '#layout-save': makeEl(),
+    '#layout-reset': makeEl(),
+    '#layout-actions': makeEl(),
+    '#layout-note': makeEl(),
+    '#individual-effects': makeEl({ open: false }),
+    '.layout-sample': makeEl(),
+    '.settings-body': makeEl(),
+  };
+  return {
+    page: {
+      querySelector: (sel) => elements[sel] ?? null,
+      querySelectorAll: () => [],
+    },
+    elements,
+    inputs,
+    fields,
+  };
+}
+
+test('iconControls preserves unsaved-to-storage layout across show() when localStorage is blocked and supports sync()', async () => {
+  const blocked = {
+    getItem() { throw new Error('blocked'); },
+    setItem() { throw new Error('blocked'); },
+  };
+  const broadcasts = [];
+  const obr = {
+    isAvailable: true,
+    player: { id: 'player-1' },
+    broadcast: {
+      async sendMessage(channel, data, opts) { broadcasts.push({ channel, data, opts }); },
+    },
+  };
+  const changes = [];
+  const { page, elements, inputs, fields } = createMockSettingsPage();
+  const ctrl = iconControls(page, obr, (layout) => changes.push(layout), blocked);
+
+  // Host sync arriving before connect must not be clobbered by defaults under blocked storage.
+  ctrl.sync({ size: 26, gap: 10, distance: 12, start: 90 });
+  ctrl.connect();
+  assert.equal(inputs[0].value, '26');
+  assert.equal(elements['#layout-reset'].disabled, false);
+
+  // User edits size to 30 and saves under blocked storage (persisted === false).
+  inputs[0].value = '30';
+  fields.dispatch('input', { target: inputs[0] });
+  assert.equal(elements['#layout-save'].disabled, false);
+  await elements['#layout-save'].onclick();
+  assert.equal(broadcasts.length, 1);
+  assert.equal(broadcasts[0].channel, ICON_CHANNEL);
+  assert.equal(broadcasts[0].data.layout.size, 30);
+  assert.match(elements['#layout-message'].textContent, /ใช้ชั่วคราว/);
+
+  // Re-opening settings via show() must keep size=30 and leave Reset enabled.
+  ctrl.show();
+  assert.equal(inputs[0].value, '30');
+  assert.equal(elements['#layout-reset'].disabled, false);
+  assert.equal(elements['#layout-save'].disabled, true);
+
+  // Syncing from UI_SYNC_CHANNEL updates saved/draft when user is not editing.
+  ctrl.sync({ size: 24, gap: 8, distance: 14, start: 180 });
+  assert.equal(inputs[0].value, '24');
+  assert.equal(changes.at(-1).size, 24);
 });

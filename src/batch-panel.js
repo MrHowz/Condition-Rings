@@ -42,65 +42,147 @@ export function batchPanel(getGroup, submit, announce, submitBatch) {
   const dialog = document.querySelector('#confirm-clear');
   let pendingClear;
   let sequence = 0;
-  let timer;
   let reversals = [];
+  let undoing = false;
+  let deferredSkipped = 0;
 
   function reset() {
     sequence++;
-    clearTimeout(timer);
     reversals = [];
+    undoing = false;
+    deferredSkipped = 0;
     pendingClear = undefined;
     if (dialog.open) dialog.close();
     announce('');
   }
 
+  function sync(group) {
+    if (!dialog.open) return;
+    if (!group?.editable.length || !group.total) {
+      pendingClear = undefined;
+      dialog.close();
+      return;
+    }
+    const tasks = planBatch(group, { kind: 'clear' });
+    if (!tasks.length) {
+      pendingClear = undefined;
+      dialog.close();
+      return;
+    }
+    pendingClear = tasks;
+    dialog.querySelector('p').textContent = `ล้าง ${group.total} สถานะจาก ${group.affected} โทเคนที่แก้ไขได้?`;
+  }
+
   async function execute(tasks, undo = false) {
     if (!tasks.length || !getGroup()) return;
-    reset();
-    const request = sequence;
+    if (undo && undoing) return;
+
+    let request;
+    if (undo) {
+      undoing = true;
+      request = sequence;
+      announce('กำลังย้อนกลับ…', { undoLabel: 'เลิกทำ (Undo)' });
+    } else {
+      request = ++sequence;
+      reversals = [];
+      undoing = false;
+      pendingClear = undefined;
+      if (dialog.open) dialog.close();
+    }
+
     const editable = new Set(getGroup().editable.map((t) => t.id));
     const runnable = tasks.filter((task) => editable.has(task.tokenId));
     let results;
-    if (submitBatch && runnable.length > 1) {
-      try {
-        const batchResults = await submitBatch(runnable);
-        const byTask = new Map(runnable.map((task, idx) => [task, batchResults[idx] ?? task]));
-        results = tasks.map((task) => byTask.get(task) ?? task);
-      } catch (error) {
-        console.warn('Condition Rings batch', error);
-        results = tasks;
-      }
-    } else {
-      results = await Promise.all(tasks.map(async (task) => {
-        if (!editable.has(task.tokenId)) return task;
+    try {
+      if (submitBatch && runnable.length > 1) {
         try {
-          return { ...task, reply: await submit(task.change, task.tokenId) };
+          const batchResults = await submitBatch(runnable);
+          const byTask = new Map(runnable.map((task, idx) => [task, batchResults[idx] ?? task]));
+          results = tasks.map((task) => byTask.get(task) ?? task);
         } catch (error) {
-          console.warn('Condition Rings batch', task.tokenId, error);
-          return task;
+          console.warn('Condition Rings batch', error);
+          results = tasks;
         }
-      }));
+      } else {
+        results = await Promise.all(tasks.map(async (task) => {
+          if (!editable.has(task.tokenId)) return task;
+          try {
+            return { ...task, reply: await submit(task.change, task.tokenId) };
+          } catch (error) {
+            console.warn('Condition Rings batch', task.tokenId, error);
+            return task;
+          }
+        }));
+      }
+    } finally {
+      if (undo) undoing = false;
     }
-    if (sequence !== request) return;
-    let changed = 0, skipped = 0;
-    for (const { change, reply } of results) {
+
+    let changed = 0;
+    let skipped = 0;
+    const failedTasks = [];
+    for (const result of results) {
+      const { change, reply } = result;
       const expected = change.expected?.length ?? change.entries?.length ?? 1;
-      const written = reply?.affected.length ?? 0;
+      const written = reply?.affected?.length ?? 0;
       changed += written;
-      skipped += expected - written;
+      skipped += Math.max(0, expected - written);
+      if (!reply) failedTasks.push(result);
     }
-    if (!undo) reversals = undoTasks(results);
+
     const verb = undo ? 'ย้อนกลับ' : tasks[0].change.kind === 'clear' ? 'ล้าง' : 'แก้ไข';
-    const summary = `${verb} ${changed} รายการ` + (skipped ? ` · ข้าม ${skipped} รายการ` : '');
-    announce(summary, {
-      tone: skipped ? 'error' : 'info',
-      undoLabel: reversals.length ? 'เลิกทำ (Undo)' : '',
-      autoClearMs: reversals.length ? 0 : 3500,
-    });
-    if (reversals.length) timer = setTimeout(() => {
+
+    // Keep failure reporting independent of the Undo sequence so overlapping
+    // batches never silently swallow errors from an earlier batch.
+    if (sequence !== request) {
+      if (skipped > 0) {
+        deferredSkipped += skipped;
+        const currentSequence = sequence;
+        announce(`คำสั่ง${verb}ก่อนหน้าข้าม ${skipped} รายการ`, {
+          tone: 'error',
+          undoLabel: reversals.length ? 'เลิกทำ (Undo)' : '',
+          autoClearMs: reversals.length ? 5000 : 4000,
+          onExpire: reversals.length ? () => { if (sequence === currentSequence) reversals = []; } : undefined,
+        });
+      }
+      return;
+    }
+
+    if (undo) {
+      if (failedTasks.length > 0) {
+        reversals = failedTasks;
+        const retryText = changed > 0
+          ? `ย้อนกลับ ${changed} รายการ · ไม่สำเร็จ ${failedTasks.length} รายการ`
+          : 'ย้อนกลับไม่สำเร็จ ลองใหม่อีกครั้ง';
+        announce(retryText, {
+          tone: 'error',
+          undoLabel: 'เลิกทำ (Undo)',
+          autoClearMs: 5000,
+          onExpire: () => { if (sequence === request) reversals = []; },
+        });
+        return;
+      }
       reversals = [];
-      announce('');
-    }, 5000);
+      const summary = `ย้อนกลับ ${changed} รายการ` + (skipped ? ` · ข้าม ${skipped} รายการ` : '');
+      announce(summary, {
+        tone: skipped ? 'error' : 'info',
+        autoClearMs: 3500,
+      });
+      return;
+    }
+
+    reversals = undoTasks(results);
+    const priorSkipped = deferredSkipped;
+    deferredSkipped = 0;
+    const summary = `${verb} ${changed} รายการ`
+      + (skipped ? ` · ข้าม ${skipped} รายการ` : '')
+      + (priorSkipped ? ` · คำสั่งก่อนหน้าข้าม ${priorSkipped} รายการ` : '');
+    announce(summary, {
+      tone: (skipped || priorSkipped) ? 'error' : 'info',
+      undoLabel: reversals.length ? 'เลิกทำ (Undo)' : '',
+      autoClearMs: reversals.length ? 5000 : 3500,
+      onExpire: reversals.length ? () => { if (sequence === request) reversals = []; } : undefined,
+    });
   }
 
   function change(op) {
@@ -114,12 +196,13 @@ export function batchPanel(getGroup, submit, announce, submitBatch) {
     dialog.showModal();
   }
 
+  dialog.addEventListener('close', () => { pendingClear = undefined; });
   dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
-  dialog.oncancel = () => { pendingClear = undefined; };
   dialog.querySelector('[data-confirm]').onclick = () => {
     const tasks = pendingClear;
+    pendingClear = undefined;
     dialog.close();
     if (tasks) void execute(tasks);
   };
-  return { change, reset, undo: () => execute(reversals, true) };
+  return { change, reset, sync, undo: () => execute(reversals, true) };
 }

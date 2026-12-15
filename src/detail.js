@@ -1,13 +1,15 @@
 import OBR from '@owlbear-rodeo/sdk';
 import { byId } from './conditions.js';
-import { DETAIL, STATUS_KEY } from './constants.js';
+import { DETAIL, STATUS_KEY, namespace } from './constants.js';
 import { EDIT } from './edits.js';
+import { escapeSelector } from './html.js';
 import { canEditToken, isToken, statusesOf } from './model.js';
 import { editClient } from './edit-client.js';
 import { conditionCard } from './view.js';
 import { followTheme } from './theme.js';
 import './style.css';
 
+const UI_SYNC_CHANNEL = `${namespace}/ui-sync`;
 const params = new URLSearchParams(location.search);
 const tokenId = params.get('token');
 const condition = byId.get(params.get('condition'));
@@ -26,6 +28,8 @@ let latestToken;
 let player;
 let loaded = !OBR.isAvailable;
 let loadError = false;
+let closing = false;
+let popoverFitted = false;
 const edits = editClient(() => latestToken, token => { latestToken = token; }, () => render());
 
 function setStatusMessage(text, { error = false } = {}) {
@@ -36,22 +40,28 @@ function setStatusMessage(text, { error = false } = {}) {
 }
 
 function fitPopover() {
-  const maxHeight = Number(params.get('maxHeight')) || 390;
+  if (popoverFitted) return;
+  popoverFitted = true;
+  const parsedMax = Number(params.get('maxHeight'));
+  const maxHeight = Math.max(96, Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 390);
   let lastHeight;
   let update = Promise.resolve();
-  const observer = new ResizeObserver(() => {
+  const measure = () => {
     update = update.then(() => {
       const height = Math.min(Math.floor(maxHeight), Math.ceil(document.body.getBoundingClientRect().height));
       if (height <= 0 || height === lastHeight) return;
-      lastHeight = height;
-      return OBR.popover.setHeight(DETAIL, height);
+      return OBR.popover.setHeight(DETAIL, height).then(() => {
+        lastHeight = height;
+      });
     }).catch((error) => console.error('Condition Rings', error));
-  });
+  };
+  const observer = new ResizeObserver(measure);
   observer.observe(document.body, { box: 'border-box' });
+  measure();
 }
 
 function render(token = edits.preview()) {
-  if (!loaded) return;
+  if (!loaded || closing) return;
   if (loadError) {
     const errorHtml = '<p class="empty">เชื่อมกับฉากไม่ได้ ลองเปิดใหม่อีกครั้ง</p>';
     if (errorHtml !== previousCard) {
@@ -88,20 +98,43 @@ function render(token = edits.preview()) {
   }
 
   if (nextContent !== previousCard) {
+    const focused = document.activeElement;
+    const focusedDelta = focused?.dataset?.delta;
+    const focusedRemove = focused?.dataset?.remove;
+    const keyboardFocus = Boolean(focused?.matches?.(':focus-visible'));
     content.innerHTML = nextContent;
     previousCard = nextContent;
+    if (focused && document.activeElement !== focused) {
+      const replacement = focusedDelta
+        ? content.querySelector(`[data-delta="${escapeSelector(focusedDelta)}"]:enabled`)
+          ?? content.querySelector('[data-delta]:enabled')
+          ?? content.querySelector('[data-remove="condition"]')
+        : focusedRemove
+          ? content.querySelector('[data-remove="condition"]')
+          : undefined;
+      replacement?.focus({ preventScroll: !keyboardFocus });
+    }
   }
 }
 
 async function applyQuickAction(delta) {
-  if (!OBR.isAvailable || !condition || !canEditToken(latestToken, player)) return;
+  if (!OBR.isAvailable || !condition || closing || !canEditToken(latestToken, player)) return;
   setStatusMessage('');
+  if (!delta) {
+    closing = true;
+    for (const button of content.querySelectorAll('.detail-actions button')) button.disabled = true;
+  }
   try {
     await edits.submit(delta ? { kind: 'step', id: condition.id, delta }
       : { kind: 'set', id: condition.id, enabled: false });
     if (!delta) await OBR.popover.close(DETAIL);
   } catch (error) {
     console.error('Condition Rings', error);
+    if (!delta) {
+      closing = false;
+      previousCard = undefined;
+      render();
+    }
     setStatusMessage('บันทึกสถานะไม่ได้ กรุณาลองอีกครั้ง', { error: true });
   }
 }
@@ -150,31 +183,73 @@ if (OBR.isAvailable) {
   });
 
   OBR.onReady(() => {
-    fitPopover();
     if (!tokenId || !condition) {
       loaded = true;
       render();
+      fitPopover();
       return;
     }
 
+    const clientId = crypto.randomUUID();
     let updated = false;
     let roleLoaded = false;
+    let receivedSnapshot = false;
+    let syncedSceneVersion;
+    let fallbackTimer;
+    let resubscribeTimer;
+    let resolveInitial;
+    let rejectInitial;
+    let initialSettled = false;
 
-    OBR.player.onChange((currentPlayer) => {
-      roleLoaded = true;
-      player = currentPlayer;
-      render();
+    const settleInitial = (error) => {
+      if (initialSettled) return;
+      initialSettled = true;
+      clearTimeout(fallbackTimer);
+      if (error) rejectInitial?.(error);
+      else resolveInitial?.();
+    };
+
+    const initialSync = new Promise((resolve, reject) => {
+      resolveInitial = resolve;
+      rejectInitial = reject;
     });
-    OBR.scene.onReadyChange((ready) => {
-      if (!ready) {
+
+    const sendSubscribe = () => OBR.broadcast.sendMessage(UI_SYNC_CHANNEL, {
+      kind: 'subscribe',
+      clientId,
+      tokenIds: [tokenId],
+    }, { destination: 'LOCAL' }).catch(() => {});
+
+    let unsubscribed = false;
+    const sendUnsubscribe = () => {
+      if (unsubscribed) return;
+      unsubscribed = true;
+      clearTimeout(fallbackTimer);
+      clearTimeout(resubscribeTimer);
+      void OBR.broadcast.sendMessage(UI_SYNC_CHANNEL, {
+        kind: 'unsubscribe',
+        clientId,
+      }, { destination: 'LOCAL' }).catch(() => {});
+    };
+    window.addEventListener('pagehide', sendUnsubscribe);
+    window.addEventListener('beforeunload', sendUnsubscribe);
+
+    const applySync = (data) => {
+      if (typeof data.sceneVersion === 'number') {
+        if (syncedSceneVersion !== undefined && data.sceneVersion !== syncedSceneVersion) {
+          edits.reset();
+        }
+        syncedSceneVersion = data.sceneVersion;
+      }
+      if (data.ready === false) {
         edits.reset();
         updated = true;
         latestToken = undefined;
         render();
+        return;
       }
-    });
-    OBR.scene.items.onChange((items) => {
-      const next = items.find(({ id }) => id === tokenId);
+      if (!Array.isArray(data.tokens)) return;
+      const next = data.tokens.find((item) => item?.id === tokenId);
       if ((updated || loaded) && sameDetailToken(latestToken, next)) {
         updated = true;
         return;
@@ -182,22 +257,79 @@ if (OBR.isAvailable) {
       updated = true;
       latestToken = next;
       render();
+    };
+
+    OBR.broadcast.onMessage(UI_SYNC_CHANNEL, ({ data }) => {
+      if (!data || typeof data !== 'object') return;
+      if (data.kind === 'snapshot') {
+        if (data.to !== clientId) return;
+        receivedSnapshot = true;
+        clearTimeout(resubscribeTimer);
+        applySync(data);
+        settleInitial();
+        return;
+      }
+      if (data.kind === 'update') {
+        if (receivedSnapshot || initialSettled) clearTimeout(resubscribeTimer);
+        applySync(data);
+      }
     });
+
+    OBR.player.onChange((currentPlayer) => {
+      roleLoaded = true;
+      player = currentPlayer;
+      render();
+    });
+
+    OBR.scene.onReadyChange((ready) => {
+      if (!ready) {
+        edits.reset();
+        updated = true;
+        latestToken = undefined;
+        render();
+        return;
+      }
+      void sendSubscribe();
+      if (!receivedSnapshot) {
+        void OBR.scene.items.getItems([tokenId]).then(([item]) => {
+          updated = true;
+          latestToken = item;
+          render();
+        }).catch((error) => console.error('Condition Rings', error));
+      }
+    });
+
+    fallbackTimer = setTimeout(() => {
+      if (receivedSnapshot) return;
+      resubscribeTimer = setTimeout(() => {
+        if (!receivedSnapshot && !unsubscribed) void sendSubscribe();
+      }, 1000);
+      void OBR.scene.items.getItems([tokenId]).then(([item]) => {
+        if (!updated) {
+          updated = true;
+          latestToken = item;
+        }
+        settleInitial();
+      }).catch((error) => settleInitial(error));
+    }, 250);
+
+    void sendSubscribe();
 
     Promise.all([
       OBR.player.getRole(),
-      OBR.scene.items.getItems([tokenId]),
-    ]).then(([role, [item]]) => {
+      initialSync,
+    ]).then(([role]) => {
       if (!roleLoaded) player = { id: OBR.player.id, role };
-      if (!updated) latestToken = item;
       loadError = false;
       loaded = true;
       render();
+      fitPopover();
     }).catch((error) => {
       console.error('Condition Rings', error);
       loadError = true;
       loaded = true;
       render();
+      fitPopover();
     });
   });
 } else {
