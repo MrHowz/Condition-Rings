@@ -170,6 +170,36 @@ test('batchPanel reports overlapping batch failures, preserves failed undo for r
     assert.match(announcements.at(-1).text, /ก่อนหน้าข้าม 1/);
     assert.equal(announcements.at(-1).undoLabel, 'เลิกทำ (Undo)');
 
+    // 1b. A subsequent clean batch C must NOT re-report the already-announced failure from A.
+    mode = 'ok';
+    await panel.change({ kind: 'set', id: 'frightened', enabled: true });
+    assert.equal(announcements.at(-1).tone, 'info');
+    assert.doesNotMatch(announcements.at(-1).text, /ก่อนหน้าข้าม/);
+
+    // 1c. If earlier batch fails WHILE a newer batch is still in flight, the newer
+    // batch preserves the skipped count so its completion banner cannot silence it.
+    let failFirst;
+    let resolveSecond;
+    let stage = 'first';
+    const panelOverlap = batchPanel(
+      () => currentGroup,
+      () => {
+        if (stage === 'first') return new Promise((_, reject) => { failFirst = reject; });
+        return new Promise((resolve) => { resolveSecond = resolve; });
+      },
+      announce,
+    );
+    const firstInFlight = panelOverlap.change({ kind: 'set', id: 'blinded', enabled: true });
+    stage = 'second';
+    const secondInFlight = panelOverlap.change({ kind: 'set', id: 'charmed', enabled: true });
+    failFirst(new Error('earlier failed'));
+    await firstInFlight;
+    resolveSecond({ key: 'second-ok', affected: [{ id: 'charmed' }] });
+    await secondInFlight;
+    assert.equal(announcements.at(-1).tone, 'error');
+    assert.match(announcements.at(-1).text, /แก้ไข 1 รายการ/);
+    assert.match(announcements.at(-1).text, /ก่อนหน้าข้าม 1/);
+
     // 2. Undo failure preserves reversal tasks so retrying undo succeeds.
     mode = 'fail-undo';
     await panel.undo();

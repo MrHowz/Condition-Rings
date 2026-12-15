@@ -44,12 +44,14 @@ export function batchPanel(getGroup, submit, announce, submitBatch) {
   let sequence = 0;
   let reversals = [];
   let undoing = false;
+  let latestPending = false;
   let deferredSkipped = 0;
 
   function reset() {
     sequence++;
     reversals = [];
     undoing = false;
+    latestPending = false;
     deferredSkipped = 0;
     pendingClear = undefined;
     if (dialog.open) dialog.close();
@@ -84,6 +86,8 @@ export function batchPanel(getGroup, submit, announce, submitBatch) {
       announce('กำลังย้อนกลับ…', { undoLabel: 'เลิกทำ (Undo)' });
     } else {
       request = ++sequence;
+      if (!latestPending) deferredSkipped = 0;
+      latestPending = true;
       reversals = [];
       undoing = false;
       pendingClear = undefined;
@@ -116,6 +120,7 @@ export function batchPanel(getGroup, submit, announce, submitBatch) {
       }
     } finally {
       if (undo) undoing = false;
+      else if (sequence === request) latestPending = false;
     }
 
     let changed = 0;
@@ -136,7 +141,9 @@ export function batchPanel(getGroup, submit, announce, submitBatch) {
     // batches never silently swallow errors from an earlier batch.
     if (sequence !== request) {
       if (skipped > 0) {
-        deferredSkipped += skipped;
+        // Carry skipped count into the newer batch summary only while that newer
+        // batch is still in flight; otherwise the banner below already reports it.
+        if (latestPending) deferredSkipped += skipped;
         const currentSequence = sequence;
         announce(`คำสั่ง${verb}ก่อนหน้าข้าม ${skipped} รายการ`, {
           tone: 'error',

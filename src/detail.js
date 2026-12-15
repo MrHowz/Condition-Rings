@@ -191,12 +191,16 @@ if (OBR.isAvailable) {
     }
 
     const clientId = crypto.randomUUID();
+    const RESUBSCRIBE_DELAYS = [1000, 2500, 5000];
+    let selfConnectionId;
     let updated = false;
     let roleLoaded = false;
     let receivedSnapshot = false;
     let syncedSceneVersion;
     let fallbackTimer;
     let resubscribeTimer;
+    let resubscribeAttempt = 0;
+    let keepaliveTimer;
     let resolveInitial;
     let rejectInitial;
     let initialSettled = false;
@@ -220,12 +224,24 @@ if (OBR.isAvailable) {
       tokenIds: [tokenId],
     }, { destination: 'LOCAL' }).catch(() => {});
 
+    const scheduleResubscribe = () => {
+      clearTimeout(resubscribeTimer);
+      if (receivedSnapshot || unsubscribed || resubscribeAttempt >= RESUBSCRIBE_DELAYS.length) return;
+      const delay = RESUBSCRIBE_DELAYS[resubscribeAttempt++];
+      resubscribeTimer = setTimeout(() => {
+        if (receivedSnapshot || unsubscribed) return;
+        void sendSubscribe();
+        scheduleResubscribe();
+      }, delay);
+    };
+
     let unsubscribed = false;
     const sendUnsubscribe = () => {
       if (unsubscribed) return;
       unsubscribed = true;
       clearTimeout(fallbackTimer);
       clearTimeout(resubscribeTimer);
+      clearInterval(keepaliveTimer);
       void OBR.broadcast.sendMessage(UI_SYNC_CHANNEL, {
         kind: 'unsubscribe',
         clientId,
@@ -233,6 +249,9 @@ if (OBR.isAvailable) {
     };
     window.addEventListener('pagehide', sendUnsubscribe);
     window.addEventListener('beforeunload', sendUnsubscribe);
+    keepaliveTimer = setInterval(() => {
+      if (!unsubscribed && receivedSnapshot) void sendSubscribe();
+    }, 20 * 60 * 1000);
 
     const applySync = (data) => {
       if (typeof data.sceneVersion === 'number') {
@@ -259,7 +278,9 @@ if (OBR.isAvailable) {
       render();
     };
 
-    OBR.broadcast.onMessage(UI_SYNC_CHANNEL, ({ data }) => {
+    OBR.broadcast.onMessage(UI_SYNC_CHANNEL, (event) => {
+      if (selfConnectionId && event.connectionId && event.connectionId !== selfConnectionId) return;
+      const { data } = event;
       if (!data || typeof data !== 'object') return;
       if (data.kind === 'snapshot') {
         if (data.to !== clientId) return;
@@ -270,12 +291,14 @@ if (OBR.isAvailable) {
         return;
       }
       if (data.kind === 'update') {
-        if (receivedSnapshot || initialSettled) clearTimeout(resubscribeTimer);
+        // Ignore updates from other popovers until this client is registered via its own snapshot.
+        if (!receivedSnapshot) return;
         applySync(data);
       }
     });
 
     OBR.player.onChange((currentPlayer) => {
+      if (currentPlayer?.connectionId) selfConnectionId = currentPlayer.connectionId;
       roleLoaded = true;
       player = currentPlayer;
       render();
@@ -301,9 +324,7 @@ if (OBR.isAvailable) {
 
     fallbackTimer = setTimeout(() => {
       if (receivedSnapshot) return;
-      resubscribeTimer = setTimeout(() => {
-        if (!receivedSnapshot && !unsubscribed) void sendSubscribe();
-      }, 1000);
+      scheduleResubscribe();
       void OBR.scene.items.getItems([tokenId]).then(([item]) => {
         if (!updated) {
           updated = true;
@@ -313,10 +334,15 @@ if (OBR.isAvailable) {
       }).catch((error) => settleInitial(error));
     }, 250);
 
+    const connectionPromise = OBR.player.getConnectionId()
+      .then((id) => { if (id) selfConnectionId = id; })
+      .catch(() => {});
+
     void sendSubscribe();
 
     Promise.all([
       OBR.player.getRole(),
+      connectionPromise,
       initialSync,
     ]).then(([role]) => {
       if (!roleLoaded) player = { id: OBR.player.id, role };

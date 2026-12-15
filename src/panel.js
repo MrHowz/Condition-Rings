@@ -76,6 +76,9 @@ let prefsSynced = false;
 let receivedSnapshot = false;
 let fallbackTriggered = false;
 let pendingPrefsPatch;
+let pendingEffectOverrides;
+let pendingResetOverrides = false;
+let selfConnectionId;
 
 let highlightedId;
 let searchMatches = [];
@@ -222,11 +225,14 @@ function setup() {
   document.querySelector('#individual-effects').addEventListener('change', event => {
     const id = event.target.dataset.effectId;
     if (!statusEffects.has(id)) return;
-    savePreferences({ effectOverrides: { ...state.prefs.effectOverrides, [id]: event.target.value } });
+    savePreferences(
+      { effectOverrides: { ...state.prefs.effectOverrides, [id]: event.target.value } },
+      { overrideEntry: [id, event.target.value] },
+    );
     if (demo && !isMultiple()) renderEffects(activeStatuses());
   });
   document.querySelector('#reset-effects').onclick = () => {
-    savePreferences({ effectMode: defaultEffectMode(), effectOverrides: {} });
+    savePreferences({ effectMode: defaultEffectMode(), effectOverrides: {} }, { resetOverrides: true });
     if (demo && !isMultiple()) renderEffects(activeStatuses());
   };
   document.querySelector('#hide-legacy').addEventListener('change', (event) => {
@@ -239,7 +245,7 @@ function setup() {
     if (event.key === PREFS_STORAGE_KEY || event.key === null) {
       applyIncomingPreferences(readPreferences(validConditionIds));
     }
-    const activePlayerId = demo ? 'demo' : (player?.id ?? (OBR.isAvailable ? OBR.player.id : undefined));
+    const activePlayerId = currentPlayerId();
     if (activePlayerId && (event.key === iconKey(activePlayerId) || event.key === null)) {
       iconSettingsPanel.sync(readIcons(activePlayerId));
     }
@@ -293,6 +299,17 @@ function handleKeydown(event) {
   }
 }
 
+function currentPlayerId() {
+  if (demo) return 'demo';
+  if (player?.id) return player.id;
+  if (!OBR.isAvailable || !OBR.isReady) return undefined;
+  try {
+    return OBR.player.id;
+  } catch {
+    return undefined;
+  }
+}
+
 function samePrefs(a, b) {
   if (!a || !b) return false;
   if (a.effectMode !== b.effectMode || a.hideLegacy !== b.hideLegacy || a.view !== b.view) return false;
@@ -303,11 +320,20 @@ function samePrefs(a, b) {
   return aKeys.every((key) => a.effectOverrides[key] === b.effectOverrides[key]);
 }
 
+function mergePendingPreferences(sanitized) {
+  if (!pendingPrefsPatch && !pendingEffectOverrides && !pendingResetOverrides) return sanitized;
+  const merged = { ...sanitized, ...pendingPrefsPatch };
+  if (pendingResetOverrides) {
+    merged.effectOverrides = {};
+  } else if (pendingEffectOverrides) {
+    merged.effectOverrides = { ...sanitized.effectOverrides, ...pendingEffectOverrides };
+  }
+  return sanitizePreferences(merged, validConditionIds);
+}
+
 function applyIncomingPreferences(raw, { mergePending = false } = {}) {
   const sanitized = sanitizePreferences(raw, validConditionIds);
-  const next = mergePending && pendingPrefsPatch
-    ? sanitizePreferences({ ...sanitized, ...pendingPrefsPatch }, validConditionIds)
-    : sanitized;
+  const next = mergePending ? mergePendingPreferences(sanitized) : sanitized;
   if (samePrefs(state.prefs, next)) return;
   const oldView = state.prefs.view;
   state.prefs = next;
@@ -321,7 +347,7 @@ function applyIncomingPreferences(raw, { mergePending = false } = {}) {
   if (demo && !isMultiple()) renderEffects(activeStatuses());
 }
 
-function savePreferences(patch) {
+function savePreferences(patch, { overrideEntry, resetOverrides = false } = {}) {
   const { prefs, persisted } = storePreferences({ ...state.prefs, ...patch }, validConditionIds);
   state.prefs = prefs;
   const cleanPatch = {};
@@ -329,11 +355,33 @@ function savePreferences(patch) {
     if (key in prefs) cleanPatch[key] = prefs[key];
   }
   if (!prefsSynced) {
-    pendingPrefsPatch = { ...pendingPrefsPatch, ...cleanPatch };
+    const { effectOverrides: _ignored, ...scalarPatch } = cleanPatch;
+    if (Object.keys(scalarPatch).length) {
+      pendingPrefsPatch = { ...pendingPrefsPatch, ...scalarPatch };
+    }
+    if (resetOverrides) {
+      pendingResetOverrides = true;
+      pendingEffectOverrides = undefined;
+    } else if (overrideEntry) {
+      pendingResetOverrides = false;
+      pendingEffectOverrides = { ...pendingEffectOverrides, [overrideEntry[0]]: overrideEntry[1] };
+    } else if ('effectOverrides' in cleanPatch) {
+      pendingResetOverrides = false;
+      pendingEffectOverrides = { ...pendingEffectOverrides, ...cleanPatch.effectOverrides };
+    }
   }
   syncSettingsUi();
   if (!demo && OBR.isAvailable) {
-    void OBR.broadcast.sendMessage(UI_SYNC_CHANNEL, { kind: 'prefs-patch', patch: cleanPatch }, { destination: 'LOCAL' }).catch(() => {});
+    // When storage is blocked and we have not yet received the host snapshot,
+    // wait to merge single-effect overrides against snapshot.prefs before sending
+    // effectOverrides so we never overwrite another effect's override in RAM.
+    const deferOverrides = !persisted && !prefsSynced && !fallbackTriggered && Boolean(overrideEntry);
+    const outgoingPatch = deferOverrides
+      ? Object.fromEntries(Object.entries(cleanPatch).filter(([key]) => key !== 'effectOverrides'))
+      : cleanPatch;
+    if (Object.keys(outgoingPatch).length) {
+      void OBR.broadcast.sendMessage(UI_SYNC_CHANNEL, { kind: 'prefs-patch', patch: outgoingPatch }, { destination: 'LOCAL' }).catch(() => {});
+    }
     const touchedEffects = 'effectMode' in cleanPatch || 'effectOverrides' in cleanPatch;
     if (persisted || (fallbackTriggered && !receivedSnapshot && touchedEffects)) {
       void OBR.broadcast.sendMessage(PREFS_CHANNEL, state.prefs, { destination: 'LOCAL' }).catch(() => {});
@@ -1146,8 +1194,9 @@ async function refreshScene(active) {
   if (active && tokenIds.length) {
     const tokens = await OBR.scene.items.getItems(tokenIds);
     if (version !== refreshVersion) return;
-    // Do not discard getItems() results if an empty teardown snapshot arrived mid-load.
-    if (revision === itemsRevision || (latest.size === 0 && tokens.length > 0)) {
+    // Only skip if a real ready sync update arrived during getItems(); empty
+    // teardown snapshots (!ready) never bump itemsRevision.
+    if (revision === itemsRevision) {
       for (const token of tokens) {
         if (selectedIds.has(token.id)) latest.set(token.id, token);
       }
@@ -1185,10 +1234,13 @@ function applySyncedTokens(tokens) {
 async function connect() {
   iconSettingsPanel.connect();
   const clientId = crypto.randomUUID();
+  const RESUBSCRIBE_DELAYS = [1000, 2500, 5000];
   let resolveInitial;
   let initialSettled = false;
   let fallbackTimer;
   let resubscribeTimer;
+  let resubscribeAttempt = 0;
+  let keepaliveTimer;
 
   const finishInitial = () => {
     if (initialSettled) return;
@@ -1207,12 +1259,24 @@ async function connect() {
     selKey,
   }, { destination: 'LOCAL' }).catch(() => {});
 
+  const scheduleResubscribe = () => {
+    clearTimeout(resubscribeTimer);
+    if (receivedSnapshot || unsubscribed || resubscribeAttempt >= RESUBSCRIBE_DELAYS.length) return;
+    const delay = RESUBSCRIBE_DELAYS[resubscribeAttempt++];
+    resubscribeTimer = setTimeout(() => {
+      if (receivedSnapshot || unsubscribed) return;
+      void sendSubscribe();
+      scheduleResubscribe();
+    }, delay);
+  };
+
   let unsubscribed = false;
   const sendUnsubscribe = () => {
     if (unsubscribed) return;
     unsubscribed = true;
     clearTimeout(fallbackTimer);
     clearTimeout(resubscribeTimer);
+    clearInterval(keepaliveTimer);
     void OBR.broadcast.sendMessage(UI_SYNC_CHANNEL, {
       kind: 'unsubscribe',
       clientId,
@@ -1220,6 +1284,9 @@ async function connect() {
   };
   window.addEventListener('pagehide', sendUnsubscribe);
   window.addEventListener('beforeunload', sendUnsubscribe);
+  keepaliveTimer = setInterval(() => {
+    if (!unsubscribed && receivedSnapshot) void sendSubscribe();
+  }, 20 * 60 * 1000);
 
   const applySyncMessage = (data, isSnapshot) => {
     let tokenChanged = false;
@@ -1252,15 +1319,22 @@ async function connect() {
     }
 
     if (data.prefs && typeof data.prefs === 'object') {
-      const hadPending = Boolean(pendingPrefsPatch);
+      const hadPending = Boolean(pendingPrefsPatch || pendingEffectOverrides || pendingResetOverrides);
       prefsSynced = true;
       applyIncomingPreferences(data.prefs, { mergePending: isSnapshot && hadPending });
       if (isSnapshot && hadPending) {
-        const patch = pendingPrefsPatch;
+        const patch = { ...pendingPrefsPatch };
+        if (pendingResetOverrides || pendingEffectOverrides) {
+          patch.effectOverrides = state.prefs.effectOverrides;
+        }
         pendingPrefsPatch = undefined;
+        pendingEffectOverrides = undefined;
+        pendingResetOverrides = false;
         void OBR.broadcast.sendMessage(UI_SYNC_CHANNEL, { kind: 'prefs-patch', patch }, { destination: 'LOCAL' }).catch(() => {});
       } else if (!isSnapshot) {
         pendingPrefsPatch = undefined;
+        pendingEffectOverrides = undefined;
+        pendingResetOverrides = false;
       }
     }
 
@@ -1269,14 +1343,16 @@ async function connect() {
     }
 
     if (Array.isArray(data.tokens) && state.sceneReady) {
-      if (data.tokens.length > 0 || latest.size > 0) itemsRevision++;
+      itemsRevision++;
       if (applySyncedTokens(data.tokens)) tokenChanged = true;
     }
 
     if (tokenChanged) scheduleRedraw();
   };
 
-  OBR.broadcast.onMessage(UI_SYNC_CHANNEL, ({ data }) => {
+  OBR.broadcast.onMessage(UI_SYNC_CHANNEL, (event) => {
+    if (selfConnectionId && event.connectionId && event.connectionId !== selfConnectionId) return;
+    const { data } = event;
     if (!data || typeof data !== 'object') return;
     if (data.kind === 'snapshot') {
       if (data.to !== clientId) return;
@@ -1287,12 +1363,14 @@ async function connect() {
       return;
     }
     if (data.kind === 'update') {
-      if (receivedSnapshot || initialSettled) clearTimeout(resubscribeTimer);
+      // Ignore updates from other popovers until this client is registered via its own snapshot.
+      if (!receivedSnapshot) return;
       applySyncMessage(data, false);
     }
   });
 
   OBR.player.onChange((currentPlayer) => {
+    if (currentPlayer?.connectionId) selfConnectionId = currentPlayer.connectionId;
     player = currentPlayer;
     applyToken();
   });
@@ -1305,9 +1383,7 @@ async function connect() {
   fallbackTimer = setTimeout(() => {
     if (receivedSnapshot) return;
     fallbackTriggered = true;
-    resubscribeTimer = setTimeout(() => {
-      if (!receivedSnapshot && !unsubscribed) void sendSubscribe();
-    }, 1000);
+    scheduleResubscribe();
     const version = refreshVersion;
     void OBR.scene.isReady()
       .then((ready) => (version === refreshVersion && !receivedSnapshot ? runRefreshScene(ready) : undefined))
@@ -1315,10 +1391,15 @@ async function connect() {
       .finally(finishInitial);
   }, 250);
 
+  const connectionPromise = OBR.player.getConnectionId()
+    .then((id) => { if (id) selfConnectionId = id; })
+    .catch(() => {});
+
   void sendSubscribe();
 
   const [role] = await Promise.all([
     OBR.player.getRole(),
+    connectionPromise,
     initialSync,
   ]);
   player ??= { id: OBR.player.id, role };
