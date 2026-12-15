@@ -72,10 +72,10 @@ export function tokenCircle(item, sceneDpi) {
   const sy = item?.scale?.y;
   const imgW = item?.image?.width;
   const imgH = item?.image?.height;
-  const offX = item?.grid?.offset?.x ?? 0;
-  const offY = item?.grid?.offset?.y ?? 0;
-  const posX = item?.position?.x ?? 0;
-  const posY = item?.position?.y ?? 0;
+  const offX = Number.isFinite(item?.grid?.offset?.x) ? item.grid.offset.x : 0;
+  const offY = Number.isFinite(item?.grid?.offset?.y) ? item.grid.offset.y : 0;
+  const posX = Number.isFinite(item?.position?.x) ? item.position.x : 0;
+  const posY = Number.isFinite(item?.position?.y) ? item.position.y : 0;
   const rot = Number.isFinite(item?.rotation) ? item.rotation : 0;
 
   if (!Number.isFinite(sceneDpi) || sceneDpi <= 0 || !Number.isFinite(dpi) || dpi <= 0

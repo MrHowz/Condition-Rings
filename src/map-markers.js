@@ -104,16 +104,18 @@ function markerGrid(image, marker) {
 }
 
 export async function markerItem(marker) {
-  // Scope personal local badges separately from legacy shared scene badges to avoid ID collisions.
-  const id = await deterministicId(marker.token, marker.effect ? marker.status.id : `local/${marker.status.id}`);
+  // Scope all personal local items separately from legacy shared scene items to avoid ID collisions.
+  const id = await deterministicId(marker.token, `local/${marker.status.id}`);
+  const rotation = Number.isFinite(marker.rotation) ? marker.rotation : 0;
+  const zIndex = Number.isFinite(marker.zIndex) ? marker.zIndex : 0;
   if (marker.commands) {
     return buildPath().id(id).name(marker.tintName ?? 'Poisoned · Tint')
       .commands(marker.commands).fillRule('evenodd')
       .fillColor(marker.color ?? TINT_COLOR).fillOpacity(marker.opacity ?? TINT_OPACITY)
       .strokeColor(marker.stroke?.color ?? '#000000')
       .strokeOpacity(marker.stroke?.opacity ?? 0).strokeWidth(marker.stroke?.width ?? 0)
-      .position(marker.position).rotation(marker.rotation).scale(marker.scale)
-      .layer('ATTACHMENT').zIndex(marker.zIndex).attachedTo(marker.token)
+      .position(marker.position).rotation(rotation).scale(marker.scale)
+      .layer('ATTACHMENT').zIndex(zIndex).attachedTo(marker.token)
       .disableAttachmentBehavior(['LOCKED', 'COPY'])
       .visible(marker.visible).locked(true).disableAutoZIndex(true).disableHit(true)
       .metadata({ [EFFECT_KEY]: true, [MARKER_CONDITION_KEY]: marker.status.id }).build();
@@ -125,10 +127,10 @@ export async function markerItem(marker) {
     .name(name)
     .description(description)
     .position(marker.position)
-    .rotation(marker.rotation ?? 0)
+    .rotation(rotation)
     .scale(marker.scale ?? { x: 1, y: 1 })
     .layer(marker.layer ?? 'ATTACHMENT')
-    .zIndex(marker.zIndex)
+    .zIndex(zIndex)
     .attachedTo(marker.token)
     .disableAttachmentBehavior([...ATTACHMENT_BEHAVIOR])
     .visible(marker.visible)
@@ -141,6 +143,8 @@ export async function markerItem(marker) {
 
 export function markerChanges(item, marker) {
   const changes = {};
+  const rotation = Number.isFinite(marker.rotation) ? marker.rotation : 0;
+  const zIndex = Number.isFinite(marker.zIndex) ? marker.zIndex : 0;
   if (marker.commands) {
     const fillOpacity = marker.opacity ?? TINT_OPACITY;
     const style = { fillOpacity };
@@ -151,14 +155,14 @@ export function markerChanges(item, marker) {
         strokeColor: marker.stroke.color,
       });
     }
-    if (Object.keys(style).some((key) => item.style[key] !== style[key])) {
+    if (Object.keys(style).some((key) => item.style?.[key] !== style[key])) {
       changes.style = { ...item.style, ...style };
     }
-    for (const key of ['rotation', 'visible', 'zIndex']) {
-      if (item[key] !== marker[key]) changes[key] = marker[key];
-    }
+    if (item.rotation !== rotation) changes.rotation = rotation;
+    if (item.visible !== marker.visible) changes.visible = marker.visible;
+    if (item.zIndex !== zIndex) changes.zIndex = zIndex;
     for (const key of ['position', 'scale']) {
-      if (item[key].x !== marker[key].x || item[key].y !== marker[key].y) changes[key] = marker[key];
+      if (item[key]?.x !== marker[key].x || item[key]?.y !== marker[key].y) changes[key] = marker[key];
     }
     if (!sameCommands(item.commands, marker.commands)) {
       changes.commands = marker.commands;
@@ -184,10 +188,9 @@ export function markerChanges(item, marker) {
     || item.grid?.offset?.x !== grid.offset.x || item.grid?.offset?.y !== grid.offset.y) {
     changes.grid = { ...item.grid, ...grid };
   }
-  if (item.zIndex !== marker.zIndex) changes.zIndex = marker.zIndex;
+  if (item.zIndex !== zIndex) changes.zIndex = zIndex;
   if (item.visible !== marker.visible) changes.visible = marker.visible;
   if (!item.locked) changes.locked = true;
-  const rotation = marker.rotation ?? 0;
   const scale = marker.scale ?? { x: 1, y: 1 };
   if (item.rotation !== rotation) changes.rotation = rotation;
   if (item.scale?.x !== scale.x || item.scale?.y !== scale.y) changes.scale = scale;

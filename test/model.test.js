@@ -217,3 +217,53 @@ test('effectMarkers orders aura < overlay < badges and respects static and off m
   assert.deepEqual(effectMarkers(token, 150, () => true, 'off'), []);
   assert.equal(tokenMarkers(token, 150).length, 7);
 });
+
+test('tokenCircle and markers stay finite when position, offset, rotation, or zIndex are malformed', () => {
+  const bad = baseToken({
+    position: { x: Number.NaN, y: Number.POSITIVE_INFINITY },
+    rotation: Number.NaN,
+    zIndex: undefined,
+    grid: { dpi: 150, offset: { x: Number.NaN, y: Number.NEGATIVE_INFINITY } },
+    metadata: { [STATUS_KEY]: [{ id: 'poisoned' }] },
+  });
+
+  const circle = tokenCircle(bad, 150);
+  assert.ok(Number.isFinite(circle.x) && Number.isFinite(circle.y));
+  assert.equal(circle.rotation, 0);
+  assert.equal(circle.width, 300);
+  assert.equal(circle.height, 300);
+
+  const invalidDpi = tokenCircle({ ...bad, grid: { dpi: 0 } }, 150);
+  assert.equal(invalidDpi.x, 0);
+  assert.equal(invalidDpi.y, 0);
+  assert.equal(invalidDpi.size, 0);
+
+  const badges = tokenMarkers(bad, 150);
+  const effects = effectMarkers(bad, 150, () => false, 'animated');
+  assert.equal(badges.length, 1);
+  assert.equal(effects.length, 1);
+  assert.ok(Number.isFinite(badges[0].zIndex));
+  assert.ok(Number.isFinite(effects[0].zIndex));
+  assert.ok(badges[0].zIndex > effects[0].zIndex);
+});
+
+test('effectMarkers fits stillImages to token height and caps extreme elongated aspect ratios', () => {
+  const wide = baseToken({
+    image: { width: 600, height: 150 },
+    grid: { dpi: 150, offset: { x: 300, y: 75 } },
+    metadata: { [STATUS_KEY]: [{ id: 'poisoned' }, { id: 'radiant-soul' }] },
+  });
+
+  const animated = effectMarkers(wide, 150, () => false, 'animated');
+  const wings = animated.find((m) => m.effect.id === 'radiant-soul');
+  const mist = animated.find((m) => m.effect.id === 'poisoned');
+  // 600x150 (4:1) is capped to 2x short side = 300 instead of 600.
+  assert.ok(Math.abs(wings.size - 300 * (1024 / 380)) < 1e-6);
+  assert.ok(Math.abs(mist.size - 300 * (1024 / 584)) < 1e-6);
+
+  const staticMarkers = effectMarkers(wide, 150, () => false, 'static');
+  const poisonStill = staticMarkers.find((m) => m.effect.id === 'poisoned');
+  assert.ok(poisonStill.still);
+  // Still portrait height fits token height (150), not width (600).
+  assert.ok(Math.abs(poisonStill.size * poisonStill.still.height / poisonStill.still.width - 150) < 1e-6);
+});

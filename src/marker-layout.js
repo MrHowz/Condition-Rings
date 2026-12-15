@@ -15,6 +15,7 @@ export function tokenMarkers(token, sceneDpi, resolvedCircle, layout = defaults)
   if (!circle.size) return [];
   const size = Math.min(circle.width, circle.height) * (layout.size / 100);
   const positions = ringLayout({ ...circle, size }, statuses.length, layout);
+  const baseZ = Number.isFinite(token.zIndex) ? token.zIndex : 0;
   return statuses.map((status, index) => ({
     status,
     token: token.id,
@@ -22,7 +23,7 @@ export function tokenMarkers(token, sceneDpi, resolvedCircle, layout = defaults)
     size,
     sceneDpi,
     // Place condition badges strictly above all aura/overlay status effects.
-    zIndex: token.zIndex + BADGE_Z_OFFSET,
+    zIndex: baseZ + BADGE_Z_OFFSET,
     visible: token.visible,
   }));
 }
@@ -47,6 +48,11 @@ export function effectMarkers(token, sceneDpi, isIntro = () => false, effectMode
 
   let auraIndex = 0;
   let overlayIndex = 0;
+  const baseZ = Number.isFinite(token.zIndex) ? token.zIndex : 0;
+  const effectSpan = Math.min(
+    Math.max(circle.width, circle.height),
+    Math.min(circle.width, circle.height) * 2,
+  );
 
   return active.flatMap(({ status, art }) => {
     const staticOnly = effectiveMode(status.id, effectMode, overrides) === 'static';
@@ -64,15 +70,15 @@ export function effectMarkers(token, sceneDpi, isIntro = () => false, effectMode
       token: token.id,
       layer: art.layer ?? 'ATTACHMENT',
       position: { x: circle.x, y: circle.y },
-      size: Math.max(circle.width, circle.height) * (art.scale ?? 1.8),
+      size: effectSpan * (art.scale ?? 1.8),
       sceneDpi,
-      zIndex: token.zIndex + zOffset,
+      zIndex: baseZ + zOffset,
       visible: token.visible,
     };
     const still = staticOnly && stillImages.get(status.id);
     if (still) {
       marker.still = still;
-      marker.size = Math.max(circle.width, circle.height) * still.width / still.height;
+      marker.size = circle.height * still.width / still.height;
       return [marker];
     }
     if (!art.underlay) return [marker];

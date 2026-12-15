@@ -37,7 +37,7 @@ export function editClient(getToken, setToken, redraw) {
     pending.clear();
   }
 
-  async function submit(change, tokenId = getToken().id) {
+  async function submit(change, tokenId = getToken()?.id) {
     const op = { ...change, tokenId, key: crypto.randomUUID() };
     const version = generation;
     track(op);
@@ -55,14 +55,14 @@ export function editClient(getToken, setToken, redraw) {
     } finally {
       clearTimeout(timer);
       replies.delete(op.key);
+      forget(op);
       const snapshot = getToken(tokenId);
-      if (version === generation && snapshot?.id === tokenId && snapshot.metadata[EDIT] !== op.key) {
+      if (version === generation && snapshot?.id === tokenId && snapshot.metadata?.[EDIT] !== op.key) {
         try {
           const [fresh] = await OBR.scene.items.getItems([tokenId]);
           if (version === generation && snapshot === getToken(tokenId)) setToken(fresh, tokenId);
         } catch (error) { console.warn('Condition Rings refresh', error); }
       }
-      forget(op);
       if (version === generation) redraw();
     }
   }
@@ -90,12 +90,13 @@ export function editClient(getToken, setToken, redraw) {
     } finally {
       clearTimeout(timer);
       batchReplies.delete(batchKey);
+      for (const op of ops) forget(op);
       if (version === generation) {
         const snapshots = new Map();
         const staleIds = [];
         for (const op of ops) {
           const snapshot = getToken(op.tokenId);
-          if (snapshot?.id === op.tokenId && snapshot.metadata[EDIT] !== op.key && !snapshots.has(op.tokenId)) {
+          if (snapshot?.id === op.tokenId && snapshot.metadata?.[EDIT] !== op.key && !snapshots.has(op.tokenId)) {
             snapshots.set(op.tokenId, snapshot);
             staleIds.push(op.tokenId);
           }
@@ -104,21 +105,22 @@ export function editClient(getToken, setToken, redraw) {
           try {
             const refreshed = await OBR.scene.items.getItems(staleIds);
             if (version === generation) {
-              for (const fresh of refreshed) {
-                if (snapshots.get(fresh.id) === getToken(fresh.id)) setToken(fresh, fresh.id);
+              const refreshedById = new Map(refreshed.map((item) => [item.id, item]));
+              for (const id of staleIds) {
+                if (snapshots.get(id) === getToken(id)) setToken(refreshedById.get(id), id);
               }
             }
           } catch (error) { console.warn('Condition Rings batch refresh', error); }
         }
       }
-      for (const op of ops) forget(op);
       if (version === generation) redraw();
     }
   }
 
   function preview(id) {
     const token = getToken(id);
-    const list = pending.get(token?.id);
+    if (!token) return token;
+    const list = pending.get(token.id);
     return list ? projected(token, list) : token;
   }
   return { submit, submitBatch, reset, preview };

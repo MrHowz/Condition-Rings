@@ -57,3 +57,44 @@ test('clear rollback, missing echoes and token deletion cannot leave stale VFX',
   preview.reconcile(new Map(), new Set());
   assert.equal(preview.token(t), t);
 });
+
+test('reconcile clears preview immediately when concurrent edits already match target state', async () => {
+  const t = token();
+  const preview = effectPreview(() => {});
+  const scene = new Map([[t.id, t]]);
+
+  preview.begin([op('1', true)], committed('1'));
+  await Promise.resolve();
+
+  // Coalesced scene echo where another client also edited the token, overwriting metadata[EDIT].
+  applyEdit(t, op('1', true));
+  applyEdit(t, { key: 'other-client', tokenId: 'a', kind: 'set', id: 'poisoned', enabled: true });
+
+  const changed = new Set();
+  preview.reconcile(scene, changed);
+  assert.equal(changed.has('a'), true);
+  assert.equal(preview.token(t), t);
+
+  // Clear preview also reconciles immediately if another client cleared the token.
+  preview.begin([{ kind: 'clear', key: 'c1', tokenId: 'a' }], committed('c1'));
+  applyEdit(t, { kind: 'clear', key: 'other-clear' });
+  const clearedChanged = new Set();
+  preview.reconcile(scene, clearedChanged);
+  assert.equal(clearedChanged.has('a'), true);
+  assert.equal(preview.token(t), t);
+});
+
+test('reconcile preserves un-echoed toggle pairs and handles missing metadata safely', () => {
+  const t = { id: 'a' };
+  const preview = effectPreview(() => {});
+  const scene = new Map([[t.id, t]]);
+
+  assert.equal(preview.token(undefined), undefined);
+
+  preview.begin([op('1', true), op('2', false)], committed('1', '2'));
+  const changed = new Set();
+  preview.reconcile(scene, changed);
+  assert.equal(changed.size, 0);
+  // First op (stunned=true) has not landed yet, so neither pending op is dropped prematurely.
+  assert.deepEqual(statusesOf(preview.token(t)), []);
+});

@@ -1,4 +1,12 @@
 import { EDIT, projected } from './edits.js';
+import { statusesOf } from './model.js';
+
+function matchesToken(token, op) {
+  const statuses = statusesOf(token);
+  if (op.kind === 'set') return statuses.some((entry) => entry.id === op.id) === op.enabled;
+  if (op.kind === 'clear') return statuses.length === 0;
+  return false;
+}
 
 // Local VFX only. Shared icons always use the confirmed scene snapshot.
 export function effectPreview(invalidate, timeout = 15000) {
@@ -58,7 +66,13 @@ export function effectPreview(invalidate, timeout = 15000) {
   function reconcile(tokens, changed) {
     for (const [id, list] of pending) {
       const token = tokens.get(id);
-      const count = token ? list.findIndex(e => e.op.key === token.metadata[EDIT]) + 1 : list.length;
+      let count;
+      if (!token) {
+        count = list.length;
+      } else {
+        count = list.findIndex(e => e.op.key === token.metadata?.[EDIT]) + 1;
+        while (count < list.length && matchesToken(token, list[count].op)) count++;
+      }
       if (count) {
         drop(id, count);
         changed.add(id);
@@ -69,6 +83,7 @@ export function effectPreview(invalidate, timeout = 15000) {
   return {
     begin, reconcile,
     token(token) {
+      if (!token) return token;
       const list = pending.get(token.id);
       return list ? projected(token, list.map(e => e.op)) : token;
     },

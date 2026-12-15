@@ -101,3 +101,34 @@ test('blocked localStorage property does not interrupt initialization or edits',
     else delete globalThis.localStorage;
   }
 });
+
+test('applyEdit and projected tolerate tokens missing metadata and malformed undo entries', () => {
+  const bare = { id: 'bare' };
+  const preview = projected(bare, [{ kind: 'set', id: 'poisoned', enabled: true, key: 'k1', tokenId: 'bare' }]);
+  assert.deepEqual(statusesOf(preview), [{ id: 'poisoned' }]);
+  assert.equal(bare.metadata, undefined);
+
+  const affected = applyEdit(bare, { kind: 'set', id: 'stunned', enabled: true, key: 'k2' });
+  assert.deepEqual(affected, [{ id: 'stunned' }]);
+  assert.deepEqual(statusesOf(bare), [{ id: 'stunned' }]);
+
+  applyEdit(bare, { kind: 'clear', key: 'clr' });
+  assert.deepEqual(applyEdit(bare, { kind: 'undo', clearKey: 'clr', entries: null, key: 'u1' }), []);
+});
+
+test('expired batch and clear receipts are pruned on later edits while recent undo still works', (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const token = fixture();
+
+  applyEdit(token, { kind: 'set', id: 'poisoned', enabled: true, batch: true, key: 'b1' });
+  t.mock.timers.tick(60_000);
+  // Still well within TTL: reverse succeeds.
+  assert.deepEqual(applyEdit(token, { kind: 'reverse', id: 'poisoned', originalKey: 'b1', key: 'r1' }), [{ id: 'poisoned' }]);
+  assert.ok(!statusesOf(token).some((s) => s.id === 'poisoned'));
+
+  applyEdit(token, { kind: 'set', id: 'blinded', enabled: true, batch: true, key: 'b2' });
+  t.mock.timers.tick(11 * 60_000);
+  // Later unrelated edit prunes expired batch receipt for blinded.
+  applyEdit(token, { kind: 'set', id: 'prone', enabled: true, key: 'e3' });
+  assert.deepEqual(applyEdit(token, { kind: 'reverse', id: 'blinded', originalKey: 'b2', key: 'r2' }), []);
+});

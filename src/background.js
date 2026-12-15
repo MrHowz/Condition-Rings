@@ -1,6 +1,7 @@
 import { ICON_CHANNEL, defaults, iconKey, iconSettings, readIcons, sameLayout } from './room-icons.js';
 import { panelSize } from './panel-layout.js';
 import { registerEdits } from './edit-service.js';
+import { EDIT } from './edits.js';
 import OBR from '@owlbear-rodeo/sdk';
 import {
   DETAIL, EFFECT_KEY, MARKER_CONDITION_KEY, MARKER_KEY, ORBIT_KEY, PANEL, STATUS_KEY,
@@ -18,11 +19,35 @@ import { rimCache, rimMarkers, rimPulse, pulseOpacity, RIM_IDS, PULSE_IDS } from
 
 import { deadPortraitMarker, readDeadPortrait } from './dead-portrait.js';
 
+const UI_SYNC_CHANNEL = `${namespace}/ui-sync`;
+const UI_CLIENT_TTL_MS = 30 * 60 * 1000;
+const MAX_PENDING_SELECTIONS = 16;
+const MAX_ACTIVE_VIDEOS = 10;
+const LOCAL_WRITE_CHUNK = 40;
+const LOCAL_COALESCE_MS = 32;
+const MEDIA_DEBOUNCE_MS = 35;
+const RIM_PULSE_MIN_DELAY_MS = 60;
+const SHARED_STORM_WINDOW_MS = 15000;
+const SHARED_STORM_COOLDOWN_MS = 60000;
+const SCENE_LONG_RETRY_MS = 15000;
+const LOCAL_FAILURE_COOLDOWN_MS = 30000;
+const REGISTER_RETRY_DELAYS = [500, 1500, 4000];
+
+let mediaLocalTimer;
 const triggerMediaLocal = (kind) => (url) => {
+  let matched = false;
   for (const [id, media] of tokenMedia) {
-    if (media[kind] === url) dirtyLocalTokens.add(id);
+    if (media[kind] === url) {
+      dirtyLocalTokens.add(id);
+      matched = true;
+    }
   }
-  if (dirtyLocalTokens.size) renderLocalSoon();
+  if (!matched) return;
+  clearTimeout(mediaLocalTimer);
+  mediaLocalTimer = setTimeout(() => {
+    mediaLocalTimer = undefined;
+    if (dirtyLocalTokens.size && ready) renderLocalSoon();
+  }, MEDIA_DEBOUNCE_MS);
 };
 
 const portraits = tintCache(triggerMediaLocal('portrait'), readDeadPortrait, {
@@ -39,7 +64,11 @@ const QUICK_SIZE = 32;
 const icon = extensionIconUrl();
 
 let ready = false;
+let sceneActive = false;
+let loadingScene = false;
+let initializedIdentity = false;
 let selectedId;
+let selectedIds = new Set();
 let latestSelection;
 let selectionRevision = 0;
 let canCleanShared = false;
@@ -52,25 +81,39 @@ let sceneLoadFailures = 0;
 let tokensById = new Map();
 let itemsRevision = 0;
 let sceneDpi = 150;
+let gridRevision = 0;
 let personalIcons = defaults;
 let iconRevision = 0;
+
+// UI sync & multi-select handoff (panel / detail / settings popovers)
+const pendingSelections = new Map();
+const uiClients = new Map();
 
 // Legacy shared item cleanup (OBR.scene.items, GM only)
 let cleaningShared = false;
 let requestedCleanShared = false;
 let sharedCleanRetry;
+let sharedCleanJitterTimer;
+let sharedCleanCooldownTimer;
+let sharedCleanPausedUntil = 0;
 let sharedCleanFailures = 0;
+const recentlyDeletedShared = new Map();
 let legacySharedItems = new Set();
 let sharedBadges = new Map();
+let sharedEffects = new Map();
 let sharedBadgeKeys = new Set();
+let sharedEffectKeys = new Set();
 
 // Personal Local Badges & Status Effects (OBR.scene.local, every client)
 let prefs = readPreferences();
 let effectRevision = 0;
 let requestedLocal = false;
 let renderingLocal = false;
+let localCoalesceTimer;
 let localRetry;
 let localFailures = 0;
+let localFailureCooldownTimer;
+let needsLocalResync = false;
 let localBadges = new Map();
 let localBadgesByToken = new Map();
 let localEffects = new Map();
@@ -79,8 +122,9 @@ let rimItemIds = new Set();
 let tokenMedia = new Map();
 let dirtyLocalTokens = new Set();
 let allLocalDirty = true;
+let activeDegradedVideoTokens = new Set();
 const previousEffects = new Map();
-const previews = effectPreview(refreshEffects);
+const previews = effectPreview((ids) => refreshEffects(ids, true));
 const intros = new Map();
 
 // Detail Popover & Quick Button
@@ -88,7 +132,9 @@ let clickVersion = 0;
 let detailOperation = Promise.resolve();
 let detailOpen = false;
 let quickButton;
+let pendingQuickButton;
 let positioningQuickButton = false;
+let viewportPollTimer;
 let cachedBounds;
 let boundsRevision = 0;
 let idleChecks = 0;
@@ -96,7 +142,30 @@ let idleChecks = 0;
 const report = (error) => console.error('Condition Rings', error);
 
 function markerKey(tokenId, conditionId) {
-  return `${tokenId}/${conditionId}`;
+  return `${tokenId}\0${conditionId}`;
+}
+
+function tokenIdFromKey(key) {
+  const sep = key.indexOf('\0');
+  return sep >= 0 ? key.slice(0, sep) : key;
+}
+
+function chunkArray(list, size = LOCAL_WRITE_CHUNK) {
+  const chunks = [];
+  for (let i = 0; i < list.length; i += size) chunks.push(list.slice(i, i + size));
+  return chunks;
+}
+
+function isReadableImageUrl(image) {
+  const url = image?.url;
+  if (!url || image.mime?.startsWith('video/')) return false;
+  const pathname = url.split(/[?#]/, 1)[0].toLowerCase();
+  if (/\.(webm|mp4|m4v|mov|ogv)$/.test(pathname)) return false;
+  return true;
+}
+
+function isWebmUrl(url) {
+  return typeof url === 'string' && url.split('?', 1)[0].endsWith('.webm');
 }
 
 function clearIntros() {
@@ -117,6 +186,91 @@ function isEffectItem(item) {
   }
   return item?.type === 'IMAGE' && (item.layer === 'ATTACHMENT' || item.layer === 'PROP')
     && (item.metadata?.[EFFECT_KEY] === true || item.metadata?.[ORBIT_KEY] === true);
+}
+
+function sharedBadgeKey(tokenId, conditionId, url) {
+  if (conditionId === 'exhaustion') {
+    const match = typeof url === 'string' && url.match(/\/exhaustion-([1-6])\.png(?:[?#]|$)/);
+    if (match) return markerKey(tokenId, `exhaustion:${match[1]}`);
+    return null;
+  }
+  return markerKey(tokenId, conditionId);
+}
+
+function sharedEffectConditionId(item) {
+  if (typeof item.metadata?.[MARKER_CONDITION_KEY] === 'string') {
+    return item.metadata[MARKER_CONDITION_KEY];
+  }
+  if (item.metadata?.[ORBIT_KEY] === true) return effectId('hexblades-curse');
+  return null;
+}
+
+function computeSharedOverlayKeys(badgesMap, effectsMap) {
+  const nextBadgeKeys = new Set();
+  for (const item of badgesMap.values()) {
+    if (!item.attachedTo || (!item.visible && playerRole !== 'GM')) continue;
+    const key = sharedBadgeKey(item.attachedTo, item.metadata[MARKER_CONDITION_KEY], item.image?.url);
+    if (key) nextBadgeKeys.add(key);
+  }
+  const nextEffectKeys = new Set();
+  for (const item of effectsMap.values()) {
+    if (!item.attachedTo || (!item.visible && playerRole !== 'GM')) continue;
+    const condId = sharedEffectConditionId(item);
+    if (condId) nextEffectKeys.add(markerKey(item.attachedTo, condId));
+  }
+  return { nextBadgeKeys, nextEffectKeys };
+}
+
+function rebuildSharedOverlayKeys() {
+  const { nextBadgeKeys, nextEffectKeys } = computeSharedOverlayKeys(sharedBadges, sharedEffects);
+  sharedBadgeKeys = nextBadgeKeys;
+  sharedEffectKeys = nextEffectKeys;
+}
+
+function pruneUiClients(now = Date.now()) {
+  for (const [clientId, client] of uiClients) {
+    if (client.expiresAt <= now) uiClients.delete(clientId);
+  }
+}
+
+function watchedTokenIds() {
+  pruneUiClients();
+  const ids = new Set();
+  for (const client of uiClients.values()) {
+    for (const id of client.tokenIds) ids.add(id);
+  }
+  return ids;
+}
+
+function isWatchedByUi(tokenId) {
+  for (const client of uiClients.values()) {
+    if (client.tokenIds.has(tokenId)) return true;
+  }
+  return false;
+}
+
+function collectTokensByIds(ids) {
+  const tokens = [];
+  if (!ready) return tokens;
+  for (const id of ids) {
+    const token = tokensById.get(id);
+    if (token) tokens.push(token);
+  }
+  return tokens;
+}
+
+function broadcastUiUpdate({ includeTokens = true } = {}) {
+  pruneUiClients();
+  if (!uiClients.size) return;
+  const payload = {
+    kind: 'update',
+    ready,
+    sceneVersion,
+    prefs,
+    personalIcons,
+  };
+  if (includeTokens) payload.tokens = collectTokensByIds(watchedTokenIds());
+  void OBR.broadcast.sendMessage(UI_SYNC_CHANNEL, payload, { destination: 'LOCAL' }).catch(report);
 }
 
 function indexLocalBadge(item) {
@@ -190,12 +344,71 @@ function rebuildLocalIndex(items) {
   for (const item of items) indexLocalItem(item);
 }
 
+function effectVideoCost(tokenId, statusId) {
+  if (effectiveMode(statusId, prefs.effectMode, prefs.effectOverrides) !== 'animated') return 0;
+  const art = statusEffects.get(statusId);
+  if (!art) return 0;
+  const isIntro = intros.has(markerKey(tokenId, effectId(statusId)));
+  const mainSrc = isIntro && art.intro ? art.intro : art.resting;
+  let cost = isWebmUrl(mainSrc) ? 1 : 0;
+  if (art.underlay) {
+    const underlaySrc = isIntro && art.underlay.intro ? art.underlay.intro : art.underlay.resting;
+    if (isWebmUrl(underlaySrc)) cost += 1;
+  }
+  return cost;
+}
+
+function tokenVideoCost(token) {
+  if (!token || (!token.visible && playerRole !== 'GM') || prefs.effectMode !== 'animated') return 0;
+  let cost = 0;
+  for (const { id } of statusesOf(token)) cost += effectVideoCost(token.id, id);
+  return cost;
+}
+
+// Cap concurrent WebM decoders without mutating user preferences: prioritize selected/focused
+// tokens and degrade excess tokens to static overlays automatically.
+function computeDegradedVideoTokens() {
+  const degraded = new Set();
+  if (prefs.effectMode !== 'animated') return degraded;
+  const candidates = [];
+  let totalCost = 0;
+  for (const raw of tokensById.values()) {
+    const token = previews.token(raw);
+    const cost = tokenVideoCost(token);
+    if (!cost) continue;
+    totalCost += cost;
+    const priority = (token.id === selectedId || selectedIds.has(token.id)) ? 0
+      : isWatchedByUi(token.id) ? 1 : 2;
+    candidates.push({ id: token.id, cost, priority });
+  }
+  if (totalCost <= MAX_ACTIVE_VIDEOS) return degraded;
+  candidates.sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+  let used = 0;
+  for (const candidate of candidates) {
+    if (used + candidate.cost <= MAX_ACTIVE_VIDEOS) {
+      used += candidate.cost;
+    } else {
+      degraded.add(candidate.id);
+    }
+  }
+  return degraded;
+}
+
+function sameIdSet(a, b) {
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
 function collectLocalBadgesForToken(token, desired) {
   if (!token || (!token.visible && playerRole !== 'GM')) return;
   for (const marker of tokenMarkers(token, sceneDpi, undefined, personalIcons)) {
     const key = markerKey(token.id, marker.status.id);
-    // Avoid overlapping a local badge on top of a legacy shared badge still in the scene.
-    if (sharedBadgeKeys.has(key)) continue;
+    const sharedKey = marker.status.id === 'exhaustion'
+      ? markerKey(token.id, `exhaustion:${marker.status.level ?? 1}`)
+      : key;
+    // Avoid overlapping a local badge on top of a visible legacy shared badge of the same status/level.
+    if (sharedBadgeKeys.has(sharedKey)) continue;
     desired.set(key, marker);
   }
 }
@@ -214,7 +427,13 @@ function retainActiveMedia() {
   portraits.retain(portraitUrls);
 }
 
-function collectLocalForToken(token, desired, now) {
+function putDesiredEffect(desired, tokenId, marker) {
+  const key = markerKey(tokenId, marker.status.id);
+  if (sharedEffectKeys.has(key)) return;
+  desired.set(key, marker);
+}
+
+function collectLocalForToken(token, desired, now, degraded = false) {
   token = previews.token(token);
   if (!token || (!token.visible && playerRole !== 'GM') || prefs.effectMode === 'off') {
     tokenMedia.delete(token?.id);
@@ -222,15 +441,16 @@ function collectLocalForToken(token, desired, now) {
     return;
   }
 
+  const tokenMode = degraded ? 'static' : prefs.effectMode;
   const effects = effectMarkers(
     token,
     sceneDpi,
-    (id) => intros.has(markerKey(token.id, effectId(id))),
-    prefs.effectMode,
+    (id) => !degraded && intros.has(markerKey(token.id, effectId(id))),
+    tokenMode,
     undefined,
     prefs.effectOverrides,
   );
-  for (const marker of effects) desired.set(markerKey(token.id, marker.status.id), marker);
+  for (const marker of effects) putDesiredEffect(desired, token.id, marker);
 
   // A supplied still is a complete overlay, without extra VFX layers.
   const poison = effects.some((m) => !m.still && m.effect.id === 'poisoned');
@@ -245,7 +465,7 @@ function collectLocalForToken(token, desired, now) {
   }
 
   const url = token.image?.url;
-  const readable = Boolean(url && !token.image.mime?.startsWith('video/'));
+  const readable = isReadableImageUrl(token.image);
   const media = {
     tint: readable && (poison || fear) ? url : null,
     rim: readable && paralyzed ? url : null,
@@ -258,7 +478,7 @@ function collectLocalForToken(token, desired, now) {
     const portrait = portraits.get(url);
     if (portrait) {
       const layer = deadPortraitMarker(token, sceneDpi, portrait);
-      desired.set(markerKey(token.id, layer.status.id), layer);
+      putDesiredEffect(desired, token.id, layer);
     }
   }
 
@@ -267,30 +487,37 @@ function collectLocalForToken(token, desired, now) {
     let bright = false;
     if (!paralyzed.effect.staticOnly && token.visible) {
       const intro = paralyzed.effect.intro;
-      if (rimClocks.get(token.id)?.intro !== intro) rimClocks.set(token.id, { intro, start: now });
-      bright = rimPulse(now - rimClocks.get(token.id).start, intro).bright;
+      const prevClock = rimClocks.get(token.id);
+      if (intro) {
+        if (!prevClock?.intro) rimClocks.set(token.id, { intro: true, start: now });
+      } else if (!prevClock || prevClock.intro || prevClock.start !== 0) {
+        // Shared global phase clock (0) keeps all looping Paralyzed tokens aligned.
+        rimClocks.set(token.id, { intro: false, start: 0 });
+      }
+      const clock = rimClocks.get(token.id);
+      bright = rimPulse(now - clock.start, clock.intro).bright;
     } else {
       rimClocks.delete(token.id);
     }
     const outline = readable ? rims.get(url) : null;
-    // Reserve the ellipse for video. A pending portrait keeps its lightning.
-    const layers = readable && !outline ? [] : rimMarkers(token, sceneDpi, outline, bright);
-    for (const layer of layers) desired.set(markerKey(token.id, layer.status.id), layer);
+    const failed = !readable || Boolean(rims.isFailed?.(url));
+    // Show fallback ellipse for video/unreadable/permanently failed images; wait while outline decodes.
+    const layers = !failed && !outline ? [] : rimMarkers(token, sceneDpi, outline, bright);
+    for (const layer of layers) putDesiredEffect(desired, token.id, layer);
   } else {
     rimClocks.delete(token.id);
   }
 
-  if (poison && commands) desired.set(markerKey(token.id, TINT_ID), tintMarker(token, sceneDpi, commands));
+  if (poison && commands) putDesiredEffect(desired, token.id, tintMarker(token, sceneDpi, commands));
   if (fear) {
     for (const layer of fearMarkers(token, sceneDpi, commands)) {
-      desired.set(markerKey(token.id, layer.status.id), layer);
+      putDesiredEffect(desired, token.id, layer);
     }
   }
 }
 
-function desiredLocalItemsFor(tokenIds) {
+function desiredLocalItemsFor(tokenIds, degradedVideos = activeDegradedVideoTokens) {
   const desired = new Map();
-  clearTimeout(rimTimer);
   const now = performance.now();
 
   if (prefs.effectMode === 'off') {
@@ -304,7 +531,7 @@ function desiredLocalItemsFor(tokenIds) {
     for (const token of tokensById.values()) {
       seen.add(token.id);
       collectLocalBadgesForToken(token, desired);
-      if (prefs.effectMode !== 'off') collectLocalForToken(token, desired, now);
+      if (prefs.effectMode !== 'off') collectLocalForToken(token, desired, now, degradedVideos.has(token.id));
     }
     if (prefs.effectMode !== 'off') {
       for (const id of rimClocks.keys()) if (!seen.has(id)) rimClocks.delete(id);
@@ -318,7 +545,7 @@ function desiredLocalItemsFor(tokenIds) {
         continue;
       }
       collectLocalBadgesForToken(token, desired);
-      if (prefs.effectMode !== 'off') collectLocalForToken(token, desired, now);
+      if (prefs.effectMode !== 'off') collectLocalForToken(token, desired, now, degradedVideos.has(token.id));
     }
   }
 
@@ -326,10 +553,34 @@ function desiredLocalItemsFor(tokenIds) {
   return desired;
 }
 
+function nextRimDelay(now) {
+  let delay = Infinity;
+  let checkedLoop = false;
+  for (const clock of rimClocks.values()) {
+    if (!clock.intro) {
+      if (checkedLoop) continue;
+      checkedLoop = true;
+    }
+    delay = Math.min(delay, rimPulse(now - clock.start, clock.intro).delay);
+  }
+  return delay;
+}
+
+function scheduleRimPulse(version, minDelay = RIM_PULSE_MIN_DELAY_MS) {
+  clearTimeout(rimTimer);
+  rimTimer = undefined;
+  if (!ready || version !== sceneVersion || document.hidden || !rimClocks.size || !rimItemIds.size) return;
+  const delay = nextRimDelay(performance.now());
+  if (!Number.isFinite(delay)) return;
+  rimTimer = setTimeout(refreshRimPulse, Math.max(minDelay, Math.ceil(delay)), version);
+}
+
 // Update only the inner highlights on each beat. Serialize writes with
 // the normal renderer so removing an effect cannot race an in-flight pulse.
 async function refreshRimPulse(version) {
-  if (!ready || version !== sceneVersion || renderingLocal || localRetry !== undefined || document.hidden) return;
+  rimTimer = undefined;
+  if (!ready || version !== sceneVersion || renderingLocal || localRetry !== undefined
+    || localFailureCooldownTimer !== undefined || document.hidden) return;
   if (!rimClocks.size || !rimItemIds.size) return;
   renderingLocal = true;
   try {
@@ -338,49 +589,100 @@ async function refreshRimPulse(version) {
     const changes = new Map();
     const items = [];
     const pulses = new Map();
+    let loopPulse;
     for (const itemId of rimItemIds) {
       const item = localEffects.get(itemId);
       if (!item) continue;
       const clock = rimClocks.get(item.attachedTo);
-      const id = item.metadata[MARKER_CONDITION_KEY];
-      if (!clock) continue;
-      let pulse = pulses.get(clock);
-      if (!pulse) {
-        pulse = rimPulse(now - clock.start, clock.intro);
-        pulses.set(clock, pulse);
-        delay = Math.min(delay, pulse.delay);
+      const id = item.metadata?.[MARKER_CONDITION_KEY];
+      if (!clock || !id) continue;
+      let pulse;
+      if (!clock.intro) {
+        if (!loopPulse) {
+          loopPulse = rimPulse(now - clock.start, false);
+          delay = Math.min(delay, loopPulse.delay);
+        }
+        pulse = loopPulse;
+      } else {
+        pulse = pulses.get(clock);
+        if (!pulse) {
+          pulse = rimPulse(now - clock.start, true);
+          pulses.set(clock, pulse);
+          delay = Math.min(delay, pulse.delay);
+        }
       }
       const opacity = pulseOpacity(id, pulse.bright);
-      if (item.style.strokeOpacity !== opacity) {
+      if (item.style?.strokeOpacity !== opacity) {
         items.push(item);
         changes.set(item.id, opacity);
       }
     }
     if (items.length) {
-      await OBR.scene.local.updateItems(items, (drafts) => {
-        for (const draft of drafts) draft.style.strokeOpacity = changes.get(draft.id);
-      });
-      if (version !== sceneVersion) return;
-      for (const item of items) {
-        const style = { ...item.style, strokeOpacity: changes.get(item.id) };
-        indexLocalEffect({ ...item, style });
+      for (const chunk of chunkArray(items)) {
+        const compact = chunk.map((item) => ({ id: item.id, type: item.type, style: item.style }));
+        await OBR.scene.local.updateItems(compact, (drafts) => {
+          for (const draft of drafts) draft.style.strokeOpacity = changes.get(draft.id);
+        }, true);
+        if (version !== sceneVersion) return;
+        for (const item of chunk) {
+          const style = { ...item.style, strokeOpacity: changes.get(item.id) };
+          indexLocalEffect({ ...item, style });
+        }
       }
     }
     if (Number.isFinite(delay) && !document.hidden) {
-      rimTimer = setTimeout(refreshRimPulse, Math.max(8, Math.ceil(delay + now - performance.now())), version);
+      rimTimer = setTimeout(
+        refreshRimPulse,
+        Math.max(RIM_PULSE_MIN_DELAY_MS, Math.ceil(delay + now - performance.now())),
+        version,
+      );
     }
   } catch (error) {
     retryLocalEffects(version, error);
   } finally {
     renderingLocal = false;
-    if (requestedLocal && ready) renderLocalSoon();
+    if (requestedLocal && ready && localCoalesceTimer === undefined) renderLocalSoon();
   }
+}
+
+function pruneRecentlyDeletedShared(now = Date.now()) {
+  for (const [id, deletedAt] of recentlyDeletedShared) {
+    if (now - deletedAt > SHARED_STORM_WINDOW_MS) recentlyDeletedShared.delete(id);
+  }
+}
+
+function pauseSharedCleanup(now = Date.now()) {
+  sharedCleanPausedUntil = now + SHARED_STORM_COOLDOWN_MS;
+  clearTimeout(sharedCleanJitterTimer);
+  sharedCleanJitterTimer = undefined;
+  clearTimeout(sharedCleanCooldownTimer);
+  sharedCleanCooldownTimer = setTimeout(() => {
+    sharedCleanCooldownTimer = undefined;
+    if (ready && canCleanShared && legacySharedItems.size) cleanSharedSoon();
+  }, SHARED_STORM_COOLDOWN_MS);
 }
 
 function cleanSharedSoon() {
   requestedCleanShared = true;
-  if (cleaningShared || sharedCleanRetry !== undefined || !ready || !canCleanShared || !legacySharedItems.size) return;
-  void cleanSharedItems();
+  if (cleaningShared || sharedCleanRetry !== undefined || sharedCleanJitterTimer !== undefined
+    || !ready || !canCleanShared || !legacySharedItems.size) return;
+  const now = Date.now();
+  if (now < sharedCleanPausedUntil) {
+    if (!sharedCleanCooldownTimer) {
+      sharedCleanCooldownTimer = setTimeout(() => {
+        sharedCleanCooldownTimer = undefined;
+        if (ready && canCleanShared && legacySharedItems.size) cleanSharedSoon();
+      }, sharedCleanPausedUntil - now);
+    }
+    return;
+  }
+  const jitter = 50 + Math.floor(Math.random() * 201);
+  sharedCleanJitterTimer = setTimeout(() => {
+    sharedCleanJitterTimer = undefined;
+    if (requestedCleanShared && ready && canCleanShared && legacySharedItems.size && !cleaningShared) {
+      void cleanSharedItems();
+    }
+  }, jitter);
 }
 
 function retryCleanShared(version, error) {
@@ -411,28 +713,44 @@ async function cleanSharedItems() {
   try {
     while (requestedCleanShared && ready && canCleanShared && legacySharedItems.size) {
       requestedCleanShared = false;
+      const now = Date.now();
+      pruneRecentlyDeletedShared(now);
+      if (now < sharedCleanPausedUntil) break;
       version = sceneVersion;
       const ids = [...legacySharedItems];
+      if (ids.some((id) => recentlyDeletedShared.has(id))) {
+        // Legacy IDs reappeared within the storm window (mixed Co-GM version).
+        pauseSharedCleanup(now);
+        break;
+      }
+      const revisionBeforeDelete = itemsRevision;
       await OBR.scene.items.deleteItems(ids);
       if (version !== sceneVersion || !ready || !canCleanShared) continue;
-      let badgesRemoved = false;
-      for (const id of ids) {
-        legacySharedItems.delete(id);
-        const removedBadge = sharedBadges.get(id);
-        if (removedBadge) {
-          sharedBadges.delete(id);
-          if (removedBadge.attachedTo) dirtyLocalTokens.add(removedBadge.attachedTo);
-          else allLocalDirty = true;
-          badgesRemoved = true;
+      const deletedAt = Date.now();
+      for (const id of ids) recentlyDeletedShared.set(id, deletedAt);
+      if (itemsRevision === revisionBeforeDelete) {
+        let overlaysRemoved = false;
+        for (const id of ids) {
+          legacySharedItems.delete(id);
+          const removedBadge = sharedBadges.get(id);
+          if (removedBadge) {
+            sharedBadges.delete(id);
+            if (removedBadge.attachedTo) dirtyLocalTokens.add(removedBadge.attachedTo);
+            else allLocalDirty = true;
+            overlaysRemoved = true;
+          }
+          const removedEffect = sharedEffects.get(id);
+          if (removedEffect) {
+            sharedEffects.delete(id);
+            if (removedEffect.attachedTo) dirtyLocalTokens.add(removedEffect.attachedTo);
+            else allLocalDirty = true;
+            overlaysRemoved = true;
+          }
         }
-      }
-      if (badgesRemoved) {
-        sharedBadgeKeys = new Set(
-          [...sharedBadges.values()]
-            .filter((item) => item.attachedTo)
-            .map((item) => markerKey(item.attachedTo, item.metadata[MARKER_CONDITION_KEY])),
-        );
-        renderLocalSoon();
+        if (overlaysRemoved) {
+          rebuildSharedOverlayKeys();
+          renderLocalSoon();
+        }
       }
       sharedCleanFailures = 0;
     }
@@ -444,16 +762,46 @@ async function cleanSharedItems() {
   }
 }
 
-function renderLocalSoon() {
+function renderLocalSoon(delayMs = 0) {
   requestedLocal = true;
-  if (renderingLocal || localRetry !== undefined || !ready) return;
+  if (!ready || localRetry !== undefined || localFailureCooldownTimer !== undefined) return;
+  if (delayMs > 0) {
+    if (renderingLocal || localCoalesceTimer !== undefined) return;
+    localCoalesceTimer = setTimeout(() => {
+      localCoalesceTimer = undefined;
+      if (requestedLocal && !renderingLocal && localRetry === undefined
+        && localFailureCooldownTimer === undefined && ready) {
+        void renderLocalEffects();
+      }
+    }, delayMs);
+    return;
+  }
+  if (localCoalesceTimer !== undefined) {
+    clearTimeout(localCoalesceTimer);
+    localCoalesceTimer = undefined;
+  }
+  if (renderingLocal) return;
   void renderLocalEffects();
 }
 
 function retryLocalEffects(version, error) {
   report(error);
   allLocalDirty = true;
-  if (version !== sceneVersion || !ready || localFailures >= 3) return;
+  needsLocalResync = true;
+  if (version !== sceneVersion || !ready) return;
+  if (localFailures >= 3) {
+    if (!localFailureCooldownTimer) {
+      localFailureCooldownTimer = setTimeout(() => {
+        localFailureCooldownTimer = undefined;
+        if (version !== sceneVersion || !ready) return;
+        localFailures = 0;
+        allLocalDirty = true;
+        needsLocalResync = true;
+        renderLocalSoon();
+      }, LOCAL_FAILURE_COOLDOWN_MS);
+    }
+    return;
+  }
   const delay = 250 * 2 ** localFailures++;
   const retry = setTimeout(async () => {
     try {
@@ -462,6 +810,7 @@ function retryLocalEffects(version, error) {
       localRetry = undefined;
       rebuildLocalIndex(local.filter((item) => (isBadgeItem(item) || isEffectItem(item))
         && typeof item.metadata?.[MARKER_CONDITION_KEY] === 'string'));
+      needsLocalResync = false;
       allLocalDirty = true;
       renderLocalSoon();
     } catch (err) {
@@ -480,6 +829,15 @@ async function renderLocalEffects() {
     while (requestedLocal && ready) {
       requestedLocal = false;
       version = sceneVersion;
+      if (needsLocalResync) {
+        const local = await OBR.scene.local.getItems();
+        if (version !== sceneVersion || !ready) continue;
+        rebuildLocalIndex(local.filter((item) => (isBadgeItem(item) || isEffectItem(item))
+          && typeof item.metadata?.[MARKER_CONDITION_KEY] === 'string'));
+        needsLocalResync = false;
+        allLocalDirty = true;
+      }
+
       const modeRevision = effectRevision;
       const layoutRevision = iconRevision;
       const fullScan = allLocalDirty;
@@ -487,11 +845,29 @@ async function renderLocalEffects() {
       allLocalDirty = false;
       dirtyLocalTokens.clear();
 
-      const desired = desiredLocalItemsFor(scope);
+      const nextDegraded = computeDegradedVideoTokens();
+      if (!fullScan) {
+        for (const id of nextDegraded) {
+          if (!activeDegradedVideoTokens.has(id)) scope.add(id);
+        }
+        for (const id of activeDegradedVideoTokens) {
+          if (!nextDegraded.has(id)) scope.add(id);
+        }
+        if (!scope.size) continue;
+      }
+
+      const hadRimClocks = rimClocks.size > 0;
+      const prevRimCount = rimItemIds.size;
+      const desired = desiredLocalItemsFor(scope, nextDegraded);
       const startingIntros = [...desired]
         // An underlay follows the main marker's clock, never a second timer.
         .filter(([key, { effect, underlay }]) => effect?.intro && !underlay && !intros.get(key)?.timer)
-        .map(([key, { effect }]) => ({ key, entry: intros.get(key), duration: statusEffects.get(effect.id).duration }));
+        .map(([key, { token: tokenId, effect }]) => ({
+          key,
+          tokenId,
+          entry: intros.get(key),
+          duration: statusEffects.get(effect.id).duration,
+        }));
 
       const removed = [];
       const updates = new Map();
@@ -522,44 +898,84 @@ async function renderLocalEffects() {
 
       const added = await Promise.all([...desired.values()].map(markerItem));
       if (version !== sceneVersion || !ready) continue;
-      // Only a change to this scope invalidates pending local marker builds.
-      // Movement elsewhere must not starve active badge or effect writes.
-      if (modeRevision !== effectRevision || layoutRevision !== iconRevision || allLocalDirty ||
-          (dirtyLocalTokens.size && (fullScan || [...scope].some(id => dirtyLocalTokens.has(id))))) {
+      // Do not abort a fullScan when unrelated tokens become dirty; let the next pass update them.
+      const scopeInvalidated = modeRevision !== effectRevision || layoutRevision !== iconRevision || allLocalDirty
+        || (!fullScan && dirtyLocalTokens.size > 0 && [...scope].some((id) => dirtyLocalTokens.has(id)));
+      if (scopeInvalidated) {
         if (fullScan) allLocalDirty = true;
         else for (const id of scope) dirtyLocalTokens.add(id);
         requestedLocal = true;
         continue;
       }
 
-      const writes = [];
-      if (removed.length) writes.push(OBR.scene.local.deleteItems(removed));
-      if (added.length) writes.push(OBR.scene.local.addItems(added));
-      if (changedItems.length) {
-        writes.push(OBR.scene.local.updateItems(changedItems, (drafts) => {
-          for (const draft of drafts) Object.assign(draft, updates.get(draft.id));
-        }));
+      const runLane = async (tasks) => {
+        let failure;
+        for (const task of tasks) {
+          if (version !== sceneVersion || !ready) return failure;
+          try {
+            await task.run();
+            if (version !== sceneVersion || !ready) return failure;
+            task.commit();
+          } catch (err) {
+            if (!failure) failure = err;
+          }
+        }
+        return failure;
+      };
+
+      const lanes = [];
+      if (removed.length) {
+        lanes.push(runLane(chunkArray(removed).map((ids) => ({
+          run: () => OBR.scene.local.deleteItems(ids),
+          commit: () => {
+            for (const id of ids) unindexLocalItem(id);
+          },
+        }))));
       }
-      if (writes.length) {
-        const results = await Promise.allSettled(writes);
-        const failure = results.find((result) => result.status === 'rejected');
-        if (failure) throw failure.reason;
+      if (added.length) {
+        lanes.push(runLane(chunkArray(added).map((items) => ({
+          run: () => OBR.scene.local.addItems(items),
+          commit: () => {
+            for (const item of items) indexLocalItem(item);
+          },
+        }))));
+      }
+      if (changedItems.length) {
+        lanes.push(runLane(chunkArray(changedItems).map((items) => ({
+          run: () => OBR.scene.local.updateItems(items, (drafts) => {
+            for (const draft of drafts) Object.assign(draft, updates.get(draft.id));
+          }, true),
+          commit: () => {
+            for (const item of items) {
+              const prev = getLocalItem(item.id);
+              const changes = updates.get(item.id);
+              if (prev && changes) {
+                unindexLocalItem(item.id);
+                indexLocalItem({ ...prev, ...changes });
+              }
+            }
+          },
+        }))));
+      }
+
+      if (lanes.length) {
+        const laneResults = await Promise.allSettled(lanes);
+        let firstFailure;
+        for (const result of laneResults) {
+          if (result.status === 'rejected' && !firstFailure) firstFailure = result.reason;
+          else if (result.status === 'fulfilled' && result.value && !firstFailure) firstFailure = result.value;
+        }
+        if (firstFailure) {
+          needsLocalResync = true;
+          throw firstFailure;
+        }
       }
       if (version !== sceneVersion || !ready) continue;
 
-      for (const id of removed) unindexLocalItem(id);
-      for (const [id, changes] of updates) {
-        const prev = getLocalItem(id);
-        if (prev) {
-          unindexLocalItem(id);
-          indexLocalItem({ ...prev, ...changes });
-        }
-      }
-      for (const item of added) indexLocalItem(item);
+      activeDegradedVideoTokens = nextDegraded;
 
-      for (const { key, entry, duration } of startingIntros) {
+      for (const { key, tokenId, entry, duration } of startingIntros) {
         if (intros.get(key) !== entry) continue;
-        const tokenId = key.slice(0, key.indexOf('/'));
         entry.timer = setTimeout(() => {
           intros.delete(key);
           dirtyLocalTokens.add(tokenId);
@@ -567,17 +983,24 @@ async function renderLocalEffects() {
         }, duration);
       }
       localFailures = 0;
-      if (rimClocks.size && rimItemIds.size && !document.hidden) {
-        rimTimer = setTimeout(refreshRimPulse, 8, version);
-      }
+      clearTimeout(localFailureCooldownTimer);
+      localFailureCooldownTimer = undefined;
 
-      // Updates during the write already queued their own dirty tokens.
+      if (rimClocks.size && rimItemIds.size && !document.hidden) {
+        const rimChanged = !hadRimClocks || prevRimCount !== rimItemIds.size || startingIntros.length > 0;
+        if (rimTimer === undefined || rimChanged) {
+          scheduleRimPulse(version, RIM_PULSE_MIN_DELAY_MS);
+        }
+      } else {
+        clearTimeout(rimTimer);
+        rimTimer = undefined;
+      }
     }
   } catch (error) {
     retryLocalEffects(version, error);
   } finally {
     renderingLocal = false;
-    if (requestedLocal && ready) renderLocalSoon();
+    if (requestedLocal && ready && localCoalesceTimer === undefined) renderLocalSoon();
   }
 }
 
@@ -601,19 +1024,36 @@ function sameRawStatuses(a, b) {
   return true;
 }
 
-function sameMarkerInputs(a, b) {
-  return a === b || (sameGeometry(a, b)
+function sameNonGeometryMarkerInputs(a, b) {
+  return a === b || Boolean(a && b
     && a.image?.url === b.image?.url && a.image?.mime === b.image?.mime
     && a.visible === b.visible && a.zIndex === b.zIndex
     && sameRawStatuses(a.metadata?.[STATUS_KEY], b.metadata?.[STATUS_KEY]));
 }
 
-function receiveItems(items) {
+function sameMarkerInputs(a, b) {
+  return a === b || (sameGeometry(a, b) && sameNonGeometryMarkerInputs(a, b));
+}
+
+function sameUiToken(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.id === b.id
+    && a.name === b.name
+    && a.type === b.type
+    && a.layer === b.layer
+    && a.visible === b.visible
+    && a.createdUserId === b.createdUserId
+    && a.metadata?.[EDIT] === b.metadata?.[EDIT]
+    && sameRawStatuses(a.metadata?.[STATUS_KEY], b.metadata?.[STATUS_KEY]);
+}
+
+function receiveItems(items, { notifyUi = true } = {}) {
   const previous = selectedToken();
   const nextTokensById = new Map();
   const nextLegacy = new Set();
   const nextSharedBadges = new Map();
-  const nextSharedBadgeKeys = new Set();
+  const nextSharedEffects = new Map();
 
   for (const item of items) {
     if (isToken(item)) {
@@ -621,16 +1061,30 @@ function receiveItems(items) {
     } else if (isBadgeItem(item)) {
       nextLegacy.add(item.id);
       nextSharedBadges.set(item.id, item);
-      if (item.attachedTo) {
-        nextSharedBadgeKeys.add(markerKey(item.attachedTo, item.metadata[MARKER_CONDITION_KEY]));
-      }
     } else if (isEffectItem(item)) {
       nextLegacy.add(item.id);
+      nextSharedEffects.set(item.id, item);
     }
   }
 
+  const now = Date.now();
+  pruneRecentlyDeletedShared(now);
+  let recreatedLegacy = false;
+  for (const id of nextLegacy) {
+    if (recentlyDeletedShared.has(id)) {
+      recreatedLegacy = true;
+      break;
+    }
+  }
+  if (recreatedLegacy) pauseSharedCleanup(now);
+
+  const { nextBadgeKeys: nextSharedBadgeKeys, nextEffectKeys: nextSharedEffectKeys } =
+    computeSharedOverlayKeys(nextSharedBadges, nextSharedEffects);
+
   const changedTokens = new Set();
   previews.reconcile(nextTokensById, changedTokens);
+  let hasImmediateLocalChange = changedTokens.size > 0;
+
   let legacyChanged = nextLegacy.size !== legacySharedItems.size;
   if (!legacyChanged) {
     for (const id of nextLegacy) {
@@ -645,13 +1099,25 @@ function receiveItems(items) {
   for (const key of nextSharedBadgeKeys) {
     if (!sharedBadgeKeys.has(key)) {
       sharedKeysChanged = true;
-      dirtyLocalTokens.add(key.slice(0, key.indexOf('/')));
+      dirtyLocalTokens.add(tokenIdFromKey(key));
     }
   }
   for (const key of sharedBadgeKeys) {
     if (!nextSharedBadgeKeys.has(key)) {
       sharedKeysChanged = true;
-      dirtyLocalTokens.add(key.slice(0, key.indexOf('/')));
+      dirtyLocalTokens.add(tokenIdFromKey(key));
+    }
+  }
+  for (const key of nextSharedEffectKeys) {
+    if (!sharedEffectKeys.has(key)) {
+      sharedKeysChanged = true;
+      dirtyLocalTokens.add(tokenIdFromKey(key));
+    }
+  }
+  for (const key of sharedEffectKeys) {
+    if (!nextSharedEffectKeys.has(key)) {
+      sharedKeysChanged = true;
+      dirtyLocalTokens.add(tokenIdFromKey(key));
     }
   }
 
@@ -660,18 +1126,33 @@ function receiveItems(items) {
     const prev = tokensById.get(id);
     if (!prev || !sameMarkerInputs(prev, token)) {
       changedTokens.add(id);
+      if (!prev || !sameNonGeometryMarkerInputs(prev, token)) {
+        hasImmediateLocalChange = true;
+      }
     }
   }
   for (const id of tokensById.keys()) {
     if (!nextTokensById.has(id)) {
       changedTokens.add(id);
+      hasImmediateLocalChange = true;
+    }
+  }
+
+  let uiTokensChanged = false;
+  if (uiClients.size) {
+    for (const id of watchedTokenIds()) {
+      if (!sameUiToken(tokensById.get(id), nextTokensById.get(id))) {
+        uiTokensChanged = true;
+        break;
+      }
     }
   }
 
   const tokensChanged = changedTokens.size > 0;
-  if (ready && !tokensChanged && !legacyChanged && !sharedKeysChanged) {
+  if (ready && !tokensChanged && !legacyChanged && !sharedKeysChanged && !uiTokensChanged) {
     tokensById = nextTokensById;
     sharedBadges = nextSharedBadges;
+    sharedEffects = nextSharedEffects;
     return;
   }
 
@@ -679,7 +1160,11 @@ function receiveItems(items) {
   tokensById = nextTokensById;
   legacySharedItems = nextLegacy;
   sharedBadges = nextSharedBadges;
+  sharedEffects = nextSharedEffects;
   sharedBadgeKeys = nextSharedBadgeKeys;
+  sharedEffectKeys = nextSharedEffectKeys;
+
+  if (notifyUi && uiTokensChanged) broadcastUiUpdate();
 
   if (legacyChanged && legacySharedItems.size) {
     cleanSharedSoon();
@@ -697,18 +1182,34 @@ function receiveItems(items) {
     void positionQuickButton();
   }
 
-  refreshEffects(changedTokens);
+  refreshEffects(changedTokens, hasImmediateLocalChange);
 }
 
 // Compare only affected tokens. A preview and its scene echo share one intro.
-function refreshEffects(ids) {
+function refreshEffects(ids, immediate = true) {
+  let hasDirty = false;
   for (const tokenId of ids) {
-    dirtyLocalTokens.add(tokenId);
     const raw = tokensById.get(tokenId);
     const token = raw && (raw.visible || playerRole === 'GM') ? previews.token(raw) : undefined;
     const before = previousEffects.get(tokenId);
+    const statuses = statusesOf(token);
+    const hasLocal = localBadgesByToken.has(tokenId) || localEffectsByToken.has(tokenId);
+
+    // Skip local rendering for tokens with no previous/current statuses and no local items,
+    // while keeping previousEffects seeded so future first-time intros still trigger.
+    if (!statuses.length && !before?.size && !hasLocal) {
+      if (token) {
+        if (!before) previousEffects.set(tokenId, new Set());
+      } else {
+        previousEffects.delete(tokenId);
+      }
+      continue;
+    }
+
+    dirtyLocalTokens.add(tokenId);
+    hasDirty = true;
     const current = new Set();
-    for (const { id } of statusesOf(token)) {
+    for (const { id } of statuses) {
       if (!statusEffects.get(id)?.intro) continue;
       current.add(id);
       if (ready && before && !before.has(id)
@@ -725,7 +1226,31 @@ function refreshEffects(ids) {
     if (token) previousEffects.set(tokenId, current);
     else previousEffects.delete(tokenId);
   }
-  renderLocalSoon();
+  if (hasDirty) renderLocalSoon(immediate ? 0 : LOCAL_COALESCE_MS);
+}
+
+function syncPreviousEffectsForRole() {
+  for (const [id, raw] of tokensById) {
+    const visible = raw.visible || playerRole === 'GM';
+    if (!visible) {
+      const before = previousEffects.get(id);
+      if (before) {
+        for (const effectStatusId of before) {
+          const key = markerKey(id, effectId(effectStatusId));
+          clearTimeout(intros.get(key)?.timer);
+          intros.delete(key);
+        }
+        previousEffects.delete(id);
+      }
+    } else if (!previousEffects.has(id)) {
+      const token = previews.token(raw);
+      const current = new Set();
+      for (const { id: statusId } of statusesOf(token)) {
+        if (statusEffects.get(statusId)?.intro) current.add(statusId);
+      }
+      previousEffects.set(id, current);
+    }
+  }
 }
 
 function sameOverrides(a, b) {
@@ -737,12 +1262,29 @@ function sameOverrides(a, b) {
   return true;
 }
 
+function sameStringList(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function samePrefs(a, b) {
+  return a.effectMode === b.effectMode
+    && a.hideLegacy === b.hideLegacy
+    && a.view === b.view
+    && sameStringList(a.pinned, b.pinned)
+    && sameOverrides(a.effectOverrides, b.effectOverrides);
+}
+
 function applyPreferences(next) {
   const clean = sanitizePreferences(next);
-  const changed = clean.effectMode !== prefs.effectMode
+  if (samePrefs(clean, prefs)) return;
+  const effectsChanged = clean.effectMode !== prefs.effectMode
     || !sameOverrides(clean.effectOverrides, prefs.effectOverrides);
   prefs = clean;
-  if (!changed) return;
+  broadcastUiUpdate({ includeTokens: false });
+  if (!effectsChanged) return;
   effectRevision++;
   for (const [key, entry] of intros) {
     if (effectiveMode(entry.id, prefs.effectMode, prefs.effectOverrides) === 'animated') continue;
@@ -758,39 +1300,63 @@ function applyPersonalIcons(next) {
   if (sameLayout(personalIcons, clean)) return;
   personalIcons = clean;
   iconRevision++;
+  broadcastUiUpdate({ includeTokens: false });
   allLocalDirty = true;
   renderLocalSoon();
 }
 
 async function loadScene(active) {
+  sceneActive = Boolean(active);
   const version = ++sceneVersion;
+  loadingScene = sceneActive;
   clearTimeout(sceneLoadRetry);
   sceneLoadRetry = undefined;
   clearTimeout(sharedCleanRetry);
   sharedCleanRetry = undefined;
+  clearTimeout(sharedCleanJitterTimer);
+  sharedCleanJitterTimer = undefined;
+  clearTimeout(sharedCleanCooldownTimer);
+  sharedCleanCooldownTimer = undefined;
+  sharedCleanPausedUntil = 0;
   sharedCleanFailures = 0;
+  recentlyDeletedShared.clear();
   clearTimeout(localRetry);
   localRetry = undefined;
+  clearTimeout(localCoalesceTimer);
+  localCoalesceTimer = undefined;
+  clearTimeout(localFailureCooldownTimer);
+  localFailureCooldownTimer = undefined;
+  clearTimeout(mediaLocalTimer);
+  mediaLocalTimer = undefined;
   localFailures = 0;
+  needsLocalResync = false;
+  stopViewportPoll();
 
   previousEffects.clear();
   previews.reset();
   clearIntros();
 
   const revision = itemsRevision;
+  const gridAtStart = gridRevision;
   const selectionAtStart = selectionRevision;
+  const wasReady = ready;
   ready = false;
   selectedId = undefined;
+  selectedIds = new Set();
   cachedBounds = undefined;
+  pendingQuickButton = undefined;
   boundsRevision++;
   void showDetails();
   void positionQuickButton();
   legacySharedItems = new Set();
   sharedBadges = new Map();
+  sharedEffects = new Map();
   sharedBadgeKeys = new Set();
+  sharedEffectKeys = new Set();
   rebuildLocalIndex([]);
   tokenMedia.clear();
   dirtyLocalTokens.clear();
+  activeDegradedVideoTokens.clear();
   allLocalDirty = true;
 
   // Retain completed LRU entries across scene switches while cancelling pending retries.
@@ -798,10 +1364,13 @@ async function loadScene(active) {
   rims.retain(new Set());
   portraits.retain(new Set());
   clearTimeout(rimTimer);
+  rimTimer = undefined;
   rimClocks.clear();
   tokensById = new Map();
-  if (!active) {
+  if (wasReady) broadcastUiUpdate();
+  if (!sceneActive) {
     sceneLoadFailures = 0;
+    loadingScene = false;
     return;
   }
 
@@ -814,33 +1383,45 @@ async function loadScene(active) {
     ]);
     if (version !== sceneVersion) return;
 
-    const obsoleteLocal = local.filter((item) => item.id === `${namespace}/hover`);
-    if (obsoleteLocal.length) await OBR.scene.local.deleteItems(obsoleteLocal.map((item) => item.id));
-    if (version !== sceneVersion) return;
+    const obsoleteLocal = local.filter((item) => item.id === `${namespace}/hover`
+      || ((isBadgeItem(item) || isEffectItem(item)) && typeof item.metadata?.[MARKER_CONDITION_KEY] !== 'string')
+      || (item?.metadata?.[MARKER_KEY] === true && typeof item.metadata?.[MARKER_CONDITION_KEY] !== 'string'));
+    if (obsoleteLocal.length) {
+      for (const ids of chunkArray(obsoleteLocal.map((item) => item.id))) {
+        await OBR.scene.local.deleteItems(ids);
+        if (version !== sceneVersion) return;
+      }
+    }
 
     const obsoleteIds = new Set(obsoleteLocal.map((item) => item.id));
     rebuildLocalIndex(local.filter((item) => !obsoleteIds.has(item.id)
       && (isBadgeItem(item) || isEffectItem(item))
       && typeof item.metadata?.[MARKER_CONDITION_KEY] === 'string'));
 
-    sceneDpi = dpi;
+    if (gridRevision === gridAtStart && Number.isFinite(dpi) && dpi > 0) sceneDpi = dpi;
     sceneLoadFailures = 0;
     ready = true;
     allLocalDirty = true;
-    if (itemsRevision === revision) receiveItems(items);
+    if (itemsRevision === revision) receiveItems(items, { notifyUi: false });
     else {
       if (legacySharedItems.size) cleanSharedSoon();
       renderLocalSoon();
     }
+    broadcastUiUpdate();
     showSelection(selectionRevision === selectionAtStart ? selection : latestSelection);
   } catch (error) {
     report(error);
-    if (version !== sceneVersion || sceneLoadFailures >= 3) return;
-    const delay = 500 * 2 ** sceneLoadFailures++;
+    if (version !== sceneVersion || !sceneActive) return;
+    const delay = sceneLoadFailures < 3
+      ? 500 * 2 ** sceneLoadFailures++
+      : SCENE_LONG_RETRY_MS;
     sceneLoadRetry = setTimeout(() => {
-      if (version !== sceneVersion) return;
+      sceneLoadRetry = undefined;
+      if (version !== sceneVersion || !sceneActive || ready) return;
       void loadScene(true);
     }, delay);
+  } finally {
+    if (version === sceneVersion) loadingScene = false;
   }
 }
 
@@ -848,6 +1429,25 @@ function selectedToken() {
   if (!ready || !selectedId) return undefined;
   const token = tokensById.get(selectedId);
   return token && (token.visible || playerRole === 'GM') ? token : undefined;
+}
+
+function stopViewportPoll() {
+  clearTimeout(viewportPollTimer);
+  viewportPollTimer = undefined;
+}
+
+function scheduleViewportPoll() {
+  stopViewportPoll();
+  if (document.hidden || (!selectedToken() && !quickButton)) return;
+  const onScreen = Boolean(quickButton);
+  const interval = onScreen
+    ? (idleChecks >= 5 ? 600 : 250)
+    : (idleChecks >= 15 ? 1200 : idleChecks >= 5 ? 650 : 250);
+  viewportPollTimer = setTimeout(() => {
+    viewportPollTimer = undefined;
+    if (document.hidden || (!selectedToken() && !quickButton)) return;
+    void positionQuickButton();
+  }, interval);
 }
 
 async function quickButtonPosition(token) {
@@ -885,7 +1485,10 @@ async function quickButtonPosition(token) {
 async function positionQuickButton() {
   if (positioningQuickButton) return;
   const token = selectedToken();
-  if (!token && !quickButton) return;
+  if (!token && !quickButton) {
+    stopViewportPoll();
+    return;
+  }
   const version = sceneVersion;
   const revision = boundsRevision;
   positioningQuickButton = true;
@@ -893,8 +1496,10 @@ async function positionQuickButton() {
     const anchorPosition = token && await quickButtonPosition(token);
     if (revision !== boundsRevision || version !== sceneVersion || token?.id !== selectedToken()?.id) return;
     if (!anchorPosition) {
+      idleChecks++;
       if (quickButton) await OBR.popover.close(QUICK_BUTTON);
       quickButton = undefined;
+      pendingQuickButton = undefined;
       return;
     }
     if (quickButton?.tokenId === token.id && quickButton.left === anchorPosition.left && quickButton.top === anchorPosition.top) {
@@ -903,6 +1508,7 @@ async function positionQuickButton() {
     }
     idleChecks = 0;
 
+    pendingQuickButton = { tokenId: token.id, ...anchorPosition };
     const params = new URLSearchParams({ token: token.id });
     await OBR.popover.open({
       id: QUICK_BUTTON,
@@ -918,10 +1524,16 @@ async function positionQuickButton() {
     });
     quickButton = { tokenId: token.id, ...anchorPosition };
   } catch (error) {
+    idleChecks++;
     report(error);
   } finally {
     positioningQuickButton = false;
-    if (revision !== boundsRevision || version !== sceneVersion || token?.id !== selectedToken()?.id) void positionQuickButton();
+    pendingQuickButton = undefined;
+    if (revision !== boundsRevision || version !== sceneVersion || token?.id !== selectedToken()?.id) {
+      void positionQuickButton();
+    } else {
+      scheduleViewportPoll();
+    }
   }
 }
 
@@ -929,8 +1541,24 @@ async function openPanel(tokenIds, anchor) {
   const version = sceneVersion;
   const [width, height] = await Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight()]);
   if (!ready || version !== sceneVersion || width <= 16 || height <= 16) return;
+  const uniqueIds = [...new Set([tokenIds].flat().filter((id) => typeof id === 'string' && id))];
+  if (!uniqueIds.length) return;
   const params = new URLSearchParams();
-  for (const id of [tokenIds].flat()) params.append('token', id);
+  if (uniqueIds.length > 10) {
+    const key = crypto.randomUUID().slice(0, 12);
+    pendingSelections.set(key, uniqueIds);
+    if (pendingSelections.size > MAX_PENDING_SELECTIONS) {
+      pendingSelections.delete(pendingSelections.keys().next().value);
+    }
+    try {
+      sessionStorage.setItem(`${namespace}/sel/${key}`, JSON.stringify(uniqueIds));
+    } catch {
+      // Ignore restricted storage; background serves pendingSelections over UI_SYNC_CHANNEL.
+    }
+    params.set('sel', key);
+  } else {
+    for (const id of uniqueIds) params.append('token', id);
+  }
   return OBR.popover.open({
     id: PANEL, url: `/index.html?${params}`, ...panelSize(prefs.view, width, height),
     marginThreshold: 8, ...anchor,
@@ -939,11 +1567,12 @@ async function openPanel(tokenIds, anchor) {
 
 function markerDetails(id) {
   const item = localBadges.get(id) ?? sharedBadges.get(id);
-  if (!item || (!item.visible && playerRole !== 'GM') || !item.grid?.dpi) return undefined;
+  if (!item || (!item.visible && playerRole !== 'GM') || !Number.isFinite(item.grid?.dpi) || item.grid.dpi <= 0) return undefined;
   const token = tokensById.get(item.attachedTo);
-  const status = statusesOf(token).find(({ id: statusId }) => statusId === item.metadata[MARKER_CONDITION_KEY]);
+  const status = statusesOf(token).find(({ id: statusId }) => statusId === item.metadata?.[MARKER_CONDITION_KEY]);
   if (!token || (!token.visible && playerRole !== 'GM') || !status) return undefined;
-  return { id, status, token: token.id, position: item.position, size: sceneDpi * item.image.width / item.grid.dpi };
+  const imgW = Number.isFinite(item.image?.width) ? item.image.width : 0;
+  return { id, status, token: token.id, position: item.position, size: sceneDpi * imgW / item.grid.dpi };
 }
 
 function showDetails(marker) {
@@ -956,48 +1585,71 @@ function showDetails(marker) {
       await OBR.popover.close(DETAIL);
       return;
     }
-    const [width, height, point, scale] = await Promise.all([
-      OBR.viewport.getWidth(), OBR.viewport.getHeight(),
-      OBR.viewport.transformPoint(marker.position), OBR.viewport.getScale(),
-    ]);
-    if (request !== clickVersion || !ready || width <= 16 || height <= 16) return;
-    const params = new URLSearchParams({ token: marker.token, condition: marker.status.id });
-    const { height: maxHeight, ...placement } = detailPlacement(point, marker.size * scale / 2, width, height);
-    params.set('maxHeight', String(maxHeight));
-    detailOpen = true;
-    await OBR.popover.open({
-      id: DETAIL,
-      url: `/detail.html?${params}`,
-      ...placement,
-      height: Math.min(260, maxHeight),
-      anchorReference: 'POSITION',
-      marginThreshold: 8,
-      disableClickAway: false,
-    });
-    // Double-click selects a locked scene item in Owlbear Rodeo. Release
-    // just that badge so a later double-click can select it again.
-    if (request === clickVersion && selectedId === marker.id) {
-      await OBR.player.deselect([marker.id]);
+    try {
+      const [width, height, point, scale] = await Promise.all([
+        OBR.viewport.getWidth(), OBR.viewport.getHeight(),
+        OBR.viewport.transformPoint(marker.position), OBR.viewport.getScale(),
+      ]);
+      if (request !== clickVersion || !ready || width <= 16 || height <= 16) return;
+      const params = new URLSearchParams({ token: marker.token, condition: marker.status.id });
+      const { height: maxHeight, ...placement } = detailPlacement(point, marker.size * scale / 2, width, height);
+      params.set('maxHeight', String(maxHeight));
+      detailOpen = true;
+      await OBR.popover.open({
+        id: DETAIL,
+        url: `/detail.html?${params}`,
+        ...placement,
+        height: Math.min(260, maxHeight),
+        anchorReference: 'POSITION',
+        marginThreshold: 8,
+        disableClickAway: false,
+      });
+    } finally {
+      // Double-click selects a locked scene item in Owlbear Rodeo. Release
+      // just that badge so a later double-click can select it again, even if open fails.
+      if (request === clickVersion && selectedId === marker.id) {
+        await OBR.player.deselect([marker.id]).catch(report);
+      }
     }
   }).catch(report);
   return detailOperation;
 }
 
+function maybeRefreshVideoBudgetForSelection() {
+  if (!ready || prefs.effectMode !== 'animated') return;
+  if (!activeDegradedVideoTokens.size) return;
+  const nextDegraded = computeDegradedVideoTokens();
+  if (sameIdSet(nextDegraded, activeDegradedVideoTokens)) return;
+  for (const id of nextDegraded) {
+    if (!activeDegradedVideoTokens.has(id)) dirtyLocalTokens.add(id);
+  }
+  for (const id of activeDegradedVideoTokens) {
+    if (!nextDegraded.has(id)) dirtyLocalTokens.add(id);
+  }
+  if (dirtyLocalTokens.size) renderLocalSoon(LOCAL_COALESCE_MS);
+}
+
 function showSelection(selection) {
   if (!ready) return;
+  selectedIds = new Set(Array.isArray(selection) ? selection : []);
   if (selection?.length > 1) {
     selectedId = undefined;
     void positionQuickButton();
     void showDetails();
+    maybeRefreshVideoBudgetForSelection();
     return;
   }
   const id = selection?.length === 1 ? selection[0] : undefined;
-  if (id === selectedId) return;
+  if (id === selectedId) {
+    maybeRefreshVideoBudgetForSelection();
+    return;
+  }
   idleChecks = 0;
   selectedId = id;
   void positionQuickButton();
   // Releasing the badge should leave its details open.
   if (id) void showDetails(markerDetails(id));
+  maybeRefreshVideoBudgetForSelection();
 }
 
 function updateSharedCleaner() {
@@ -1010,7 +1662,13 @@ function updateSharedCleaner() {
   } else {
     clearTimeout(sharedCleanRetry);
     sharedCleanRetry = undefined;
+    clearTimeout(sharedCleanJitterTimer);
+    sharedCleanJitterTimer = undefined;
+    clearTimeout(sharedCleanCooldownTimer);
+    sharedCleanCooldownTimer = undefined;
+    sharedCleanPausedUntil = 0;
     sharedCleanFailures = 0;
+    recentlyDeletedShared.clear();
   }
 }
 
@@ -1029,43 +1687,111 @@ async function register() {
   });
 
   let receivedRole = false;
+  let receivedConnection = false;
   let receivedReady = false;
+  let contextMenuCreated = false;
+  let contextMenuPending = false;
 
-  void OBR.contextMenu.create({
-    id: `${namespace}/menu`,
-    icons: ['CHARACTER', 'MOUNT'].map((layer) => ({
-      icon,
-      label: 'Condition Rings',
-      filter: { min: 1, every: [{ key: 'type', value: 'IMAGE' }], some: [{ key: 'layer', value: layer }] },
-    })),
-    onClick: (context, elementId) => {
-      const ids = context.items.filter(isToken).map((item) => item.id);
-      if (!ids.length) return;
-      void openPanel(ids, { anchorElementId: elementId }).catch(report);
-    },
-  }).catch(report);
+  const ensureContextMenu = () => {
+    if (contextMenuCreated || contextMenuPending) return;
+    contextMenuPending = true;
+    void OBR.contextMenu.create({
+      id: `${namespace}/menu`,
+      icons: ['CHARACTER', 'MOUNT'].map((layer) => ({
+        icon,
+        label: 'Condition Rings',
+        filter: {
+          min: 1,
+          some: [
+            { key: 'type', value: 'IMAGE', coordinator: '&&' },
+            { key: 'layer', value: layer },
+          ],
+        },
+      })),
+      onClick: (context, elementId) => {
+        const ids = context.items.filter(isToken).map((item) => item.id);
+        if (!ids.length) return;
+        void openPanel(ids, { anchorElementId: elementId }).catch(report);
+      },
+    }).then(() => {
+      contextMenuCreated = true;
+    }).catch(report).finally(() => {
+      contextMenuPending = false;
+    });
+  };
 
   OBR.broadcast.onMessage(QUICK_BUTTON, (event) => {
-    if (connectionId && event.connectionId && event.connectionId !== connectionId) return;
+    if (!connectionId || event.connectionId !== connectionId) return;
     const { data } = event;
-    if (!quickButton || data !== quickButton.tokenId || data !== selectedToken()?.id) return;
+    const activeQuick = quickButton?.tokenId === data
+      ? quickButton
+      : pendingQuickButton?.tokenId === data ? pendingQuickButton : undefined;
+    if (!activeQuick || data !== selectedToken()?.id) return;
     void openPanel(data, {
       anchorReference: 'POSITION',
-      anchorPosition: { left: quickButton.left, top: quickButton.top },
+      anchorPosition: { left: activeQuick.left, top: activeQuick.top },
       transformOrigin: { horizontal: 'RIGHT', vertical: 'BOTTOM' },
       marginThreshold: 8,
     }).catch(report);
   });
 
   OBR.broadcast.onMessage(PREFS_CHANNEL, (event) => {
-    if (connectionId && event.connectionId && event.connectionId !== connectionId) return;
-    applyPreferences(event.data);
+    if (!connectionId || event.connectionId !== connectionId) return;
+    if (event.data && typeof event.data === 'object') {
+      applyPreferences({ ...prefs, ...event.data });
+    }
   });
 
   OBR.broadcast.onMessage(ICON_CHANNEL, (event) => {
-    if (connectionId && event.connectionId && event.connectionId !== connectionId) return;
+    if (!connectionId || event.connectionId !== connectionId) return;
     if (event.data?.playerId && event.data.playerId !== OBR.player.id) return;
     applyPersonalIcons(event.data?.layout);
+  });
+
+  OBR.broadcast.onMessage(UI_SYNC_CHANNEL, (event) => {
+    if (!connectionId || event.connectionId !== connectionId) return;
+    const data = event.data;
+    if (!data || typeof data !== 'object') return;
+    pruneUiClients();
+    if (data.kind === 'subscribe') {
+      if (typeof data.clientId !== 'string' || !data.clientId) return;
+      let resolvedIds;
+      if (typeof data.selKey === 'string' && data.selKey) {
+        resolvedIds = pendingSelections.get(data.selKey);
+        if (!resolvedIds) {
+          try {
+            const raw = sessionStorage.getItem(`${namespace}/sel/${data.selKey}`);
+            const parsed = raw ? JSON.parse(raw) : null;
+            if (Array.isArray(parsed)) resolvedIds = parsed;
+          } catch {
+            // Ignore restricted iframe storage.
+          }
+        }
+      }
+      if (!resolvedIds && Array.isArray(data.tokenIds)) resolvedIds = data.tokenIds;
+      const uniqueIds = [...new Set((resolvedIds ?? []).filter((id) => typeof id === 'string' && id))];
+      uiClients.set(data.clientId, {
+        tokenIds: new Set(uniqueIds),
+        expiresAt: Date.now() + UI_CLIENT_TTL_MS,
+      });
+      if (uiClients.size > 64) uiClients.delete(uiClients.keys().next().value);
+      void OBR.broadcast.sendMessage(UI_SYNC_CHANNEL, {
+        kind: 'snapshot',
+        to: data.clientId,
+        ready,
+        sceneVersion,
+        tokenIds: uniqueIds,
+        tokens: collectTokensByIds(uniqueIds),
+        prefs,
+        personalIcons,
+      }, { destination: 'LOCAL' }).catch(report);
+    } else if (data.kind === 'unsubscribe') {
+      if (typeof data.clientId === 'string') uiClients.delete(data.clientId);
+    } else if (data.kind === 'prefs-patch') {
+      if (data.patch && typeof data.patch === 'object') {
+        applyPreferences({ ...prefs, ...data.patch });
+      }
+    }
   });
 
   window.addEventListener('storage', (event) => {
@@ -1082,38 +1808,59 @@ async function register() {
     applyPreferences(readPreferences());
   });
 
-  // The SDK only exposes viewport reads, so check while a token is selected and the tab is visible.
-  function pollViewport() {
-    if (!document.hidden && (selectedId || quickButton)) void positionQuickButton();
-    const interval = idleChecks >= 15 ? 1200 : idleChecks >= 5 ? 650 : 250;
-    setTimeout(pollViewport, interval);
-  }
-  pollViewport();
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       clearTimeout(rimTimer);
+      rimTimer = undefined;
+      stopViewportPoll();
+      return;
+    }
+    if (!ready && sceneActive && initializedIdentity && !loadingScene) {
+      clearTimeout(sceneLoadRetry);
+      sceneLoadRetry = undefined;
+      void loadScene(true);
       return;
     }
     idleChecks = 0;
     void positionQuickButton();
     if (ready && rimClocks.size && rimItemIds.size) {
-      clearTimeout(rimTimer);
-      rimTimer = setTimeout(refreshRimPulse, 8, sceneVersion);
+      scheduleRimPulse(sceneVersion, RIM_PULSE_MIN_DELAY_MS);
     }
   });
 
   OBR.scene.items.onChange((items) => {
     sharedCleanFailures = 0;
+    if (!ready) {
+      if (sceneActive && initializedIdentity && !loadingScene) {
+        clearTimeout(sceneLoadRetry);
+        sceneLoadRetry = undefined;
+        void loadScene(true);
+      }
+      return;
+    }
     receiveItems(items);
+    if (canCleanShared && legacySharedItems.size && !sharedCleanRetry) {
+      cleanSharedSoon();
+    }
   });
   OBR.player.onChange((player) => {
     receivedRole = true;
+    if (player.connectionId) {
+      receivedConnection = true;
+      connectionId = player.connectionId;
+    }
     const roleChanged = playerRole !== player.role;
     playerRole = player.role;
     latestSelection = player.selection;
     selectionRevision++;
     updateSharedCleaner();
     if (roleChanged) {
+      rebuildSharedOverlayKeys();
+      syncPreviousEffectsForRole();
+      idleChecks = 0;
+      void positionQuickButton();
+      if (selectedId) void showDetails(markerDetails(selectedId));
+      else void showDetails();
       allLocalDirty = true;
       renderLocalSoon();
     }
@@ -1121,10 +1868,13 @@ async function register() {
   });
   OBR.scene.onReadyChange((active) => {
     receivedReady = true;
-    void loadScene(active);
+    sceneActive = Boolean(active);
+    if (!initializedIdentity) return;
+    void loadScene(sceneActive);
   });
   OBR.scene.grid.onChange((grid) => {
-    if (grid.dpi && grid.dpi !== sceneDpi) {
+    if (Number.isFinite(grid?.dpi) && grid.dpi > 0 && grid.dpi !== sceneDpi) {
+      gridRevision++;
       sceneDpi = grid.dpi;
       boundsRevision++;
       idleChecks = 0;
@@ -1134,19 +1884,28 @@ async function register() {
     }
   });
 
-  const [role, connection] = await Promise.all([
-    OBR.player.getRole(),
-    OBR.player.getConnectionId(),
-  ]);
-  const roleChanged = !receivedRole && playerRole !== role;
-  if (!receivedRole) playerRole = role;
-  connectionId = connection;
-  updateSharedCleaner();
-  if (roleChanged) {
-    allLocalDirty = true;
-    renderLocalSoon();
+  async function initSession(attempt = 0) {
+    try {
+      ensureContextMenu();
+      const [role, connection] = await Promise.all([
+        OBR.player.getRole(),
+        OBR.player.getConnectionId(),
+      ]);
+      if (!receivedRole) playerRole = role;
+      if (!receivedConnection && connection) connectionId = connection;
+      updateSharedCleaner();
+      const active = receivedReady ? sceneActive : await OBR.scene.isReady();
+      initializedIdentity = true;
+      sceneActive = Boolean(active);
+      if (!ready && !loadingScene) await loadScene(sceneActive);
+    } catch (error) {
+      report(error);
+      const delay = REGISTER_RETRY_DELAYS[Math.min(attempt, REGISTER_RETRY_DELAYS.length - 1)];
+      setTimeout(() => void initSession(attempt + 1), delay);
+    }
   }
-  if (!receivedReady) await loadScene(await OBR.scene.isReady());
+
+  await initSession(0);
 }
 
 OBR.onReady(() => void register().catch(report));
