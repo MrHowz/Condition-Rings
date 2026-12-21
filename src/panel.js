@@ -279,7 +279,8 @@ function setup() {
 }
 
 function handleKeydown(event) {
-  if (event.key !== 'Escape' || app.querySelector('dialog[open]')) return;
+  if (event.key !== 'Escape' || event.defaultPrevented || app.querySelector('dialog[open]')) return;
+  if (CSS.supports('selector(select:open)') && app.querySelector('select:open')) return;
   if (state.settingsOpen) {
     event.preventDefault();
     showSettings(false);

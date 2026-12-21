@@ -1,5 +1,6 @@
 import OBR from '@owlbear-rodeo/sdk';
-import { EDIT, RESULT, applyEdit, createQueue } from './edits.js';
+import { EDIT, RESULT, createQueue } from './edits.js';
+import { editRecovery, prepareEdit } from './edit-recovery.js';
 import { canEditToken } from './model.js';
 
 export const BATCH_EDIT = EDIT + '/batch-op';
@@ -17,6 +18,7 @@ function isTimeoutOrAbortError(error) {
 
 export function registerEdits(context, previewEffects) {
   const queue = createQueue();
+  const recovery = editRecovery(OBR.scene.items, context, queue);
   const recent = new Map();
   const recentBatches = new Map();
 
@@ -29,11 +31,10 @@ export function registerEdits(context, previewEffects) {
     if (!canEditToken(token, { role })) {
       throw new Error('Token unavailable or read only');
     }
-    const next = { ...token, metadata: { ...token.metadata } };
-    const affected = applyEdit(next, op);
-    const committed = next.metadata?.[EDIT] === op.key && token.metadata?.[EDIT] !== op.key;
+    const { next, affected, committed } = prepareEdit(token, op);
     if (committed) {
       await OBR.scene.items.updateItems([token], ([draft]) => { draft.metadata = next.metadata; });
+      recovery.committed(token, op, version);
     }
     return { ok: true, affected, committed };
   }
@@ -84,9 +85,7 @@ export function registerEdits(context, previewEffects) {
         continue;
       }
       try {
-        const next = { ...token, metadata: { ...token.metadata } };
-        const affected = applyEdit(next, op);
-        const committed = next.metadata?.[EDIT] === op.key && token.metadata?.[EDIT] !== op.key;
+        const { next, affected, committed } = prepareEdit(token, op);
         if (committed) {
           tokensToWrite.push(token);
           nextMetadata.set(token.id, next.metadata);
@@ -114,6 +113,7 @@ export function registerEdits(context, previewEffects) {
               if (meta) draft.metadata = meta;
             }
           });
+          for (const token of tokensToWrite) recovery.committed(token, opByToken.get(token.id), version);
         } catch (error) {
           if (tokensToWrite.length > 1 && !isTimeoutOrAbortError(error) && current() && Date.now() < deadline) {
             // If one token in a mixed batch lacks room permission, re-fetch and commit the rest with bounded concurrency.
@@ -129,23 +129,8 @@ export function registerEdits(context, previewEffects) {
                   continue;
                 }
                 try {
-                  const [fresh] = await OBR.scene.items.getItems([token.id]);
-                  const { role: latestRole } = context();
-                  if (!current() || Date.now() >= deadline || !fresh || !canEditToken(fresh, { role: latestRole })) {
-                    resultByKey.set(op.key, { ok: false, key: op.key, tokenId: token.id });
-                    continue;
-                  }
-                  const next = { ...fresh, metadata: { ...fresh.metadata } };
-                  const affected = applyEdit(next, op);
-                  const committed = next.metadata?.[EDIT] === op.key && fresh.metadata?.[EDIT] !== op.key;
-                  if (committed) {
-                    if (!current() || Date.now() >= deadline) {
-                      resultByKey.set(op.key, { ok: false, key: op.key, tokenId: token.id });
-                      continue;
-                    }
-                    await OBR.scene.items.updateItems([fresh], ([draft]) => { draft.metadata = next.metadata; });
-                  }
-                  resultByKey.set(op.key, { ok: true, affected, committed, key: op.key, tokenId: token.id });
+                  const result = await save(op, version, deadline);
+                  resultByKey.set(op.key, { ...result, key: op.key, tokenId: token.id });
                 } catch (itemError) {
                   console.error('Condition Rings batch item write', itemError);
                   resultByKey.set(op.key, { ok: false, key: op.key, tokenId: token.id });
@@ -207,4 +192,5 @@ export function registerEdits(context, previewEffects) {
     void recentBatches.get(data.batchKey).then((results) =>
       OBR.broadcast.sendMessage(BATCH_RESULT, { batchKey: data.batchKey, results }, { destination: 'LOCAL' })).catch(console.warn);
   });
+  return recovery;
 }

@@ -63,6 +63,7 @@ const icon = extensionIconUrl();
 let ready = false;
 let sceneActive = false;
 let loadingScene = false;
+let loadingItems;
 let initializedIdentity = false;
 let selectedId;
 let selectedIds = new Set();
@@ -76,6 +77,7 @@ let sceneLoadRetry;
 let sceneLoadFailures = 0;
 
 let tokensById = new Map();
+let recovery;
 let itemsRevision = 0;
 let sceneDpi = 150;
 let gridRevision = 0;
@@ -1135,6 +1137,7 @@ function receiveItems(items, { notifyUi = true } = {}) {
     }
   }
 
+  recovery.observe(nextTokensById);
   const now = Date.now();
   pruneRecentlyDeletedShared(now);
   let recreatedLegacy = false;
@@ -1265,7 +1268,9 @@ function refreshEffects(ids, immediate = true) {
 
     // Skip local rendering for tokens with no previous/current statuses and no local items,
     // while keeping previousEffects seeded so future first-time intros still trigger.
-    if (!statuses.length && !before?.size && !hasLocal) {
+    // A delayed add may not be indexed yet. Reconcile after that write finishes
+    // even if the last status was removed or the token just became hidden.
+    if (!statuses.length && !before?.size && !hasLocal && !renderingLocal) {
       if (token) {
         if (!before) previousEffects.set(tokenId, new Set());
       } else {
@@ -1377,6 +1382,7 @@ async function loadScene(active) {
   sceneActive = Boolean(active);
   const version = ++sceneVersion;
   loadingScene = sceneActive;
+  loadingItems = undefined;
   clearTimeout(sceneLoadRetry);
   sceneLoadRetry = undefined;
   clearTimeout(sharedCleanRetry);
@@ -1401,10 +1407,10 @@ async function loadScene(active) {
   stopViewportPoll();
 
   previousEffects.clear();
+  recovery.reset();
   previews.reset();
   clearIntros();
 
-  const revision = itemsRevision;
   const gridAtStart = gridRevision;
   const selectionAtStart = selectionRevision;
   const wasReady = ready;
@@ -1469,11 +1475,10 @@ async function loadScene(active) {
     sceneLoadFailures = 0;
     ready = true;
     allLocalDirty = true;
-    if (itemsRevision === revision) receiveItems(items, { notifyUi: false });
-    else {
-      if (legacySharedItems.size) cleanSharedSoon();
-      renderLocalSoon();
-    }
+    // onChange carries the full scene, including an empty scene. Prefer the
+    // latest event received while waiting for local items, selection or DPI.
+    receiveItems(loadingItems ?? items, { notifyUi: false });
+    if (allLocalDirty) renderLocalSoon();
     broadcastUiUpdate();
     showSelection(selectionRevision === selectionAtStart ? selection : latestSelection);
   } catch (error) {
@@ -1488,7 +1493,10 @@ async function loadScene(active) {
       void loadScene(true);
     }, delay);
   } finally {
-    if (version === sceneVersion) loadingScene = false;
+    if (version === sceneVersion) {
+      loadingScene = false;
+      loadingItems = undefined;
+    }
   }
 }
 
@@ -1742,8 +1750,8 @@ function updateSharedCleaner() {
 async function register() {
   personalIcons = readIcons(OBR.player.id);
 
-  registerEdits(() => ({
-    ready, version: sceneVersion, self: connectionId, role: playerRole,
+  recovery = registerEdits(() => ({
+    ready, version: sceneVersion, self: connectionId, role: playerRole, tokens: tokensById,
   }), (ops, results) => {
     if (!ready || prefs.effectMode === 'off') return;
     const player = { id: OBR.player.id, role: playerRole };
@@ -1898,6 +1906,7 @@ async function register() {
   OBR.scene.items.onChange((items) => {
     sharedCleanFailures = 0;
     if (!ready) {
+      if (loadingScene && sceneActive) loadingItems = items;
       if (sceneActive && initializedIdentity && !loadingScene) {
         clearTimeout(sceneLoadRetry);
         sceneLoadRetry = undefined;
@@ -1963,7 +1972,7 @@ async function register() {
       updateSharedCleaner();
       const active = receivedReady ? sceneActive : await OBR.scene.isReady();
       initializedIdentity = true;
-      sceneActive = Boolean(active);
+      if (!receivedReady) sceneActive = Boolean(active);
       if (!ready && !loadingScene) await loadScene(sceneActive);
     } catch (error) {
       report(error);
