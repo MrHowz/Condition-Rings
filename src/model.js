@@ -100,7 +100,7 @@ export function tokenCircle(item, sceneDpi) {
     width: drawnWidth,
     height: drawnHeight,
     rotation: radians,
-    size: Math.min(drawnWidth, drawnHeight) * 0.19,
+    size: Math.min(drawnWidth, drawnHeight) * (iconDefaults.size / 100),
   };
 }
 
@@ -109,11 +109,7 @@ export function ringLayout({ x, y, width, height, size, rotation = 0 }, count, l
   // the badge, while the angle is measured clockwise from twelve o'clock.
   const chord = size * ((86 + layout.gap) / 100);
   const edgeClearance = size * (0.5 + layout.distance / 100);
-  // Preserve the original 22-slot radius while adjusting the gap, so
-  // changing only the gap does not nudge the first badge inwards.
-  const originalRadius = layout.size === iconDefaults.size && layout.distance === iconDefaults.distance && count > 1
-    ? size * 0.91 / (2 * Math.sin(Math.PI / 22)) : 0;
-  const diameter = Math.max(Math.min(width, height) + 2 * edgeClearance, 2 * originalRadius);
+  const diameter = Math.min(width, height) + 2 * edgeClearance;
   const step = Math.min(2 * Math.PI / Math.max(1, count),
     2 * Math.asin(Math.min(1, chord / diameter)));
   const start = (layout.start - 90) * Math.PI / 180;

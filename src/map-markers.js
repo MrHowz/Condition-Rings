@@ -3,7 +3,7 @@ import { buildImage, buildPath } from '@owlbear-rodeo/sdk';
 import { byId, mapBadgeImageUrl } from './conditions.js';
 import { MARKER_KEY, MARKER_CONDITION_KEY } from './constants.js';
 import { EFFECT_KEY, ORBIT_KEY, effectId, sceneMarkers, tokenMarkers, effectMarkers } from './marker-layout.js';
-import { statusEffects } from './status-effects.js';
+import { effectArt } from './status-effects.js';
 
 const BADGE_PIXELS = 384;
 const ATTACHMENT_BEHAVIOR = ['ROTATION', 'SCALE', 'LOCKED', 'COPY'];
@@ -75,11 +75,15 @@ function markerText({ status, effect }) {
   return { name: effect ? `${name} · Effect` : name, description: `${thai} · ${summary}` };
 }
 
-function markerImage({ status, effect, gradient, underlay, still }) {
+export function markerImage({ status, effect, gradient, underlay, still }) {
   if (still) return { ...still, url: new URL(still.url, window.location.origin).href };
   if (gradient) return { ...gradient, url: new URL(gradient.url, window.location.origin).href };
-  const definition = effect && statusEffects.get(effect.id);
+  const definition = effect && effectArt(effect.id, effect.quality);
   const art = underlay ? definition.underlay : definition;
+  const prepared = effect?.intro && effect.introSources?.[underlay ? 1 : 0];
+  if (prepared) {
+    return { width: definition.pixels, height: definition.pixels, mime: 'video/webm', url: prepared };
+  }
   let src;
   if (art) {
     if (effect.staticOnly) src = art.static ?? art.resting;

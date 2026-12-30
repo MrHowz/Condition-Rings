@@ -62,7 +62,7 @@ test('Medium occupies one grid cell and keeps the same effect ratios across scen
     assert.equal(markers.filter(m => m.effect && !m.underlay).length, statusEffects.size-1);
     assert.ok(!markers.some(m=>m.effect?.id==='blinded'));
     for (const marker of markers) {
-      const scale = marker.effect ? (statusEffects.get(marker.effect.id).scale ?? 1.8) : .19;
+      const scale = marker.effect ? (statusEffects.get(marker.effect.id).scale ?? 1.8) : .2;
       assert.ok(Math.abs(marker.size / dpi - scale) < 1e-6);
       if (marker.effect) assert.deepEqual(marker.position, token.position);
     }

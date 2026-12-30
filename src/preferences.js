@@ -1,7 +1,9 @@
-import { statusEffects } from './status-effects.js';
+import { effectQualities, statusEffects } from './status-effects.js';
 import { PREFS_STORAGE_KEY } from './constants.js';
 
 export const EFFECT_MODES = ['animated', 'static', 'off'];
+
+export const DEFAULT_EFFECT_QUALITY = 'high';
 
 export function defaultEffectMode() {
   try {
@@ -15,6 +17,8 @@ export function defaultEffectMode() {
 export function sanitizePreferences(raw, validIds) {
   const input = raw && typeof raw === 'object' ? raw : {};
   const effectMode = EFFECT_MODES.includes(input.effectMode) ? input.effectMode : defaultEffectMode();
+  const effectQuality = effectQualities.has(input.effectQuality)
+    ? input.effectQuality : DEFAULT_EFFECT_QUALITY;
   const hideLegacy = Boolean(input.hideLegacy);
   const pinned = [];
   if (Array.isArray(input.pinned)) {
@@ -32,7 +36,7 @@ export function sanitizePreferences(raw, validIds) {
     const mode = input.effectOverrides?.[id];
     if (mode === 'off' || mode === 'static') effectOverrides[id] = mode;
   }
-  return { effectMode, hideLegacy, pinned, view, effectOverrides };
+  return { effectMode, effectQuality, hideLegacy, pinned, view, effectOverrides };
 }
 
 export function readPreferences(validIds, storage) {

@@ -9,9 +9,10 @@ import {
 } from './constants.js';
 import { effectPreview } from './effect-preview.js';
 import { canEditToken, detailPlacement, isToken, statusesOf } from './model.js';
-import { effectMarkers, markerChanges, markerItem, tokenMarkers } from './map-markers.js';
+import { effectMarkers, markerChanges, markerImage, markerItem, tokenMarkers } from './map-markers.js';
+import { createIntroMedia } from './intro-media.js';
 import { readPreferences, sanitizePreferences } from './preferences.js';
-import { effectiveMode, statusEffects } from './status-effects.js';
+import { effectiveMode, effectArt, statusEffects } from './status-effects.js';
 
 import { fearMarkers, FEAR_TINT_IDS } from './fear-tint.js';
 import { tintCache, tintMarker, TINT_ID } from './poison-tint.js';
@@ -125,6 +126,7 @@ let activeDegradedVideoTokens = new Set();
 const previousEffects = new Map();
 const previews = effectPreview((ids) => refreshEffects(ids, true));
 const intros = new Map();
+const introMedia = createIntroMedia();
 
 // Detail Popover & Quick Button
 let clickVersion = 0;
@@ -167,9 +169,48 @@ function isWebmUrl(url) {
   return typeof url === 'string' && url.split('?', 1)[0].endsWith('.webm');
 }
 
+function cancelIntro(key) {
+  const entry = intros.get(key);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  entry.request?.release();
+  intros.delete(key);
+}
+
 function clearIntros() {
-  for (const { timer } of intros.values()) clearTimeout(timer);
-  intros.clear();
+  introMedia.warm(null);
+  for (const key of intros.keys()) cancelIntro(key);
+}
+
+// Keep asynchronous media work outside the render/write lanes. Never wait on a
+// download to show a badge, acknowledge an edit or remove another effect.
+function prepareIntro(marker, degraded) {
+  const { token, effect } = marker;
+  const key = markerKey(token, effectId(effect.id));
+  if (degraded || sharedEffectKeys.has(key)) {
+    cancelIntro(key);
+    return true;
+  }
+  if (!effect.intro) return true;
+  const entry = intros.get(key);
+  if (!entry) return false;
+  if (!entry.request) {
+    const art = effectArt(effect.id, effect.quality);
+    const request = introMedia.acquire(art);
+    entry.request = request;
+    entry.sources = request.sources;
+    if (!entry.sources) {
+      request.done.then(sources => {
+        if (intros.get(key) !== entry) return;
+        entry.sources = sources;
+        dirtyLocalTokens.add(token);
+        renderLocalSoon();
+      });
+    }
+  }
+  if (entry.sources === undefined) return false;
+  effect.introSources = entry.sources;
+  return true;
 }
 
 function isBadgeItem(item) {
@@ -446,7 +487,10 @@ function collectLocalForToken(token, desired, now, degraded = false) {
     tokenMode,
     undefined,
     prefs.effectOverrides,
-  );
+  ).filter(marker => {
+    marker.effect.quality = prefs.effectQuality;
+    return prepareIntro(marker, degraded);
+  });
   for (const marker of effects) putDesiredEffect(desired, token.id, marker);
 
   // A supplied still is a complete overlay, without extra VFX layers.
@@ -863,15 +907,16 @@ async function renderLocalEffects() {
       const hadRimClocks = rimClocks.size > 0;
       const prevRimCount = rimItemIds.size;
       const desired = desiredLocalItemsFor(scope, nextDegraded);
-      const startingIntros = [...desired]
-        // An underlay follows the main marker's clock, never a second timer.
-        .filter(([key, { effect, underlay }]) => effect?.intro && !underlay && !intros.get(key)?.timer)
-        .map(([key, { token: tokenId, effect }]) => ({
-          key,
-          tokenId,
-          entry: intros.get(key),
-          duration: statusEffects.get(effect.id).duration,
-        }));
+      // All layers, including the rings below Concentration, share one clock.
+      const startingIntros = new Map();
+      for (const marker of desired.values()) {
+        if (!marker.effect?.intro) continue;
+        const key = markerKey(marker.token, effectId(marker.effect.id));
+        const entry = intros.get(key);
+        if (!entry || entry.timer) continue;
+        if (!startingIntros.has(key)) startingIntros.set(key, { entry, tokenId: marker.token, layers: [] });
+        startingIntros.get(key).layers.push({ id: marker.status.id, url: markerImage(marker).url });
+      }
 
       const removed = [];
       const updates = new Map();
@@ -1032,18 +1077,23 @@ async function renderLocalEffects() {
       }
       if (version !== sceneVersion || !ready) continue;
 
-      // Always arm end-of-intro timers for intro overlays already rendered on screen.
-      for (const { key, tokenId, entry, duration } of startingIntros) {
+      // The SDK acknowledges item writes, not first-frame playback. Start only
+      // after the prepared URLs were committed, never for a stale local image.
+      for (const [key, { tokenId, entry, layers }] of startingIntros) {
         if (intros.get(key) !== entry) continue;
-        const condId = key.slice(key.indexOf('\0') + 1);
-        const bucket = localEffectsByToken.get(tokenId);
-        const rendered = bucket && [...bucket.values()].some((it) => it.metadata?.[MARKER_CONDITION_KEY] === condId);
-        if (!rendered) continue;
+        const items = [...(localEffectsByToken.get(tokenId)?.values() ?? [])];
+        if (!layers.every(layer => items.some(item =>
+          item.metadata?.[MARKER_CONDITION_KEY] === layer.id && item.image?.url === layer.url))) {
+          // A host that rejects embedded media gets ordinary URLs on retry.
+          if (firstFailure) entry.sources = null;
+          continue;
+        }
         entry.timer = setTimeout(() => {
-          intros.delete(key);
+          if (intros.get(key) !== entry) return;
+          cancelIntro(key);
           dirtyLocalTokens.add(tokenId);
           renderLocalSoon(0, { force: true });
-        }, duration);
+        }, statusEffects.get(entry.id).duration);
       }
 
       if (firstFailure) {
@@ -1057,7 +1107,7 @@ async function renderLocalEffects() {
       localFailureCooldownTimer = undefined;
 
       if (rimClocks.size && rimItemIds.size && !document.hidden) {
-        const rimChanged = !hadRimClocks || prevRimCount !== rimItemIds.size || startingIntros.length > 0;
+        const rimChanged = !hadRimClocks || prevRimCount !== rimItemIds.size || startingIntros.size > 0;
         if (rimTimer === undefined || rimChanged) {
           scheduleRimPulse(version, RIM_PULSE_MIN_DELAY_MS);
         }
@@ -1293,8 +1343,7 @@ function refreshEffects(ids, immediate = true) {
     for (const id of before ?? []) {
       if (current.has(id)) continue;
       const key = markerKey(tokenId, effectId(id));
-      clearTimeout(intros.get(key)?.timer);
-      intros.delete(key);
+      cancelIntro(key);
     }
     if (token) previousEffects.set(tokenId, current);
     else previousEffects.delete(tokenId);
@@ -1310,8 +1359,7 @@ function syncPreviousEffectsForRole() {
       if (before) {
         for (const effectStatusId of before) {
           const key = markerKey(id, effectId(effectStatusId));
-          clearTimeout(intros.get(key)?.timer);
-          intros.delete(key);
+          cancelIntro(key);
         }
         previousEffects.delete(id);
       }
@@ -1344,6 +1392,7 @@ function sameStringList(a, b) {
 
 function samePrefs(a, b) {
   return a.effectMode === b.effectMode
+    && a.effectQuality === b.effectQuality
     && a.hideLegacy === b.hideLegacy
     && a.view === b.view
     && sameStringList(a.pinned, b.pinned)
@@ -1354,15 +1403,17 @@ function applyPreferences(next) {
   const clean = sanitizePreferences(next);
   if (samePrefs(clean, prefs)) return;
   const effectsChanged = clean.effectMode !== prefs.effectMode
+    || clean.effectQuality !== prefs.effectQuality
     || !sameOverrides(clean.effectOverrides, prefs.effectOverrides);
+  const qualityChanged = clean.effectQuality !== prefs.effectQuality;
+  if (ready && (effectsChanged || !sameStringList(clean.pinned, prefs.pinned))) introMedia.warm(clean);
   prefs = clean;
   broadcastUiUpdate({ includeTokens: false });
   if (!effectsChanged) return;
   effectRevision++;
   for (const [key, entry] of intros) {
-    if (effectiveMode(entry.id, prefs.effectMode, prefs.effectOverrides) === 'animated') continue;
-    clearTimeout(entry.timer);
-    intros.delete(key);
+    if (!qualityChanged && effectiveMode(entry.id, prefs.effectMode, prefs.effectOverrides) === 'animated') continue;
+    cancelIntro(key);
   }
   allLocalDirty = true;
   renderLocalSoon(0, { force: true });
@@ -1478,6 +1529,7 @@ async function loadScene(active) {
     // onChange carries the full scene, including an empty scene. Prefer the
     // latest event received while waiting for local items, selection or DPI.
     receiveItems(loadingItems ?? items, { notifyUi: false });
+    introMedia.warm(prefs);
     if (allLocalDirty) renderLocalSoon();
     broadcastUiUpdate();
     showSelection(selectionRevision === selectionAtStart ? selection : latestSelection);
@@ -1884,6 +1936,7 @@ async function register() {
   });
 
   document.addEventListener('visibilitychange', () => {
+    introMedia.warm(ready ? prefs : null);
     if (document.hidden) {
       clearTimeout(rimTimer);
       rimTimer = undefined;

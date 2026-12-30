@@ -36,6 +36,7 @@ test('sanitizePreferences validates effectMode, hideLegacy, and pinned IDs', () 
   }, validIds);
 
   assert.deepEqual(clean, {
+    effectQuality: 'high',
     effectOverrides: {},
     view: 'list',
     effectMode: 'static',
@@ -49,6 +50,27 @@ test('sanitizePreferences validates effectMode, hideLegacy, and pinned IDs', () 
   assert.deepEqual(fallback.pinned, []);
 });
 
+test('touch devices also default to high quality', t => {
+  const original = globalThis.matchMedia;
+  t.after(() => {
+    if (original === undefined) delete globalThis.matchMedia;
+    else globalThis.matchMedia = original;
+  });
+  globalThis.matchMedia = query => ({ matches: query === '(pointer: coarse)' });
+  assert.equal(readPreferences(undefined, memoryStorage()).effectQuality, 'high');
+});
+
+test('quality defaults to high, respects local choices and rejects unknown tiers', () => {
+  const storage = memoryStorage();
+  assert.equal(sanitizePreferences({ effectQuality: 'invalid' }).effectQuality, 'high');
+  writePreferences({ effectQuality: 'performance', effectMode: 'static' }, undefined, storage);
+  assert.equal(readPreferences(undefined, storage).effectQuality, 'performance');
+  assert.equal(readPreferences(undefined, storage).effectMode, 'static');
+  writePreferences({ effectQuality: 'ultra' }, undefined, storage);
+  assert.equal(readPreferences(undefined, storage).effectQuality, 'ultra');
+  assert.equal(readPreferences(undefined, memoryStorage()).effectQuality, 'high');
+});
+
 test('readPreferences and writePreferences persist safely and recover from storage failures', () => {
   const validIds = new Set(['poisoned', 'frightened']);
   const storage = memoryStorage();
@@ -60,6 +82,7 @@ test('readPreferences and writePreferences persist safely and recover from stora
   }, validIds, storage);
 
   assert.deepEqual(written, {
+    effectQuality: 'high',
     effectOverrides: {},
     view: 'list',
     effectMode: 'off',

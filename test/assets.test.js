@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { byId, categories, conditions } from '../src/conditions.js';
-import { statusEffects, stillImages } from '../src/status-effects.js';
+import { effectArt, statusEffects, stillImages } from '../src/status-effects.js';
 import { shadowImage } from '../src/fear-tint.js';
 
 const publicDir = path.resolve('public');
@@ -118,12 +118,47 @@ test('status effects reference valid conditions, valid metadata, static assets, 
   }
 
   const actualEffectFiles = fs.readdirSync(path.join(publicDir, 'effects'));
+  referencedEffectFiles.add('1024');
+  referencedEffectFiles.add('1536');
   assert.deepEqual(
     actualEffectFiles.filter((file) => !referencedEffectFiles.has(file)),
     [],
     'Unexpected orphan files in public/effects/',
   );
 });
+
+function checkEffectVariants(quality, pixels, maxMiB) {
+  const dir = path.join(publicDir, 'effects', String(pixels));
+  const files = new Set();
+  for (const [id, base] of statusEffects) {
+    assert.equal(effectArt(id, 'performance'), base);
+    const art = effectArt(id, quality);
+    if (!base.pixels) {
+      assert.equal(art, base);
+      continue;
+    }
+    assert.equal(art.scale, base.scale);
+    assert.equal(art.duration, base.duration);
+    for (const [original, variant] of [[base, art], [base.underlay, art.underlay]]) {
+      if (!original) continue;
+      assert.equal(variant.pixels, pixels);
+      for (const key of ['intro', 'resting', 'static']) {
+        const name = path.basename(original[key].split('?')[0]);
+        assert.equal(variant[key].split('?')[0], `/effects/${pixels}/${name}`);
+        assert.ok(variant[key].endsWith('-' + pixels), variant[key]);
+        files.add(name);
+        const file = path.join(dir, name);
+        const size = fs.statSync(file).size;
+        assert.ok(size > 0 && size <= maxMiB * 1024 * 1024, name);
+        if (name.endsWith('.png')) assert.deepEqual(readPngSize(file), { width: pixels, height: pixels });
+      }
+    }
+  }
+  assert.deepEqual(new Set(fs.readdirSync(dir)), files);
+}
+
+test('High covers all generated effects and underlays', () => checkEffectVariants('high', 1024, 4));
+test('Ultra covers all generated effects and underlays', () => checkEffectVariants('ultra', 1536, 6));
 
 test('manifest.json is valid and icon asset exists', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(publicDir, 'manifest.json'), 'utf8'));

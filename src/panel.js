@@ -15,9 +15,9 @@ import { canEditToken, isToken, ringLayout, statusesOf, writeStatus } from './mo
 import { EDIT, applyEdit } from './edits.js';
 import { editClient } from './edit-client.js';
 import {
-  defaultEffectMode, readPreferences, sanitizePreferences, storePreferences,
+  defaultEffectMode, DEFAULT_EFFECT_QUALITY, readPreferences, sanitizePreferences, storePreferences,
 } from './preferences.js';
-import { effectiveMode, statusEffects, stillImages, supportsAnimation } from './status-effects.js';
+import { effectiveMode, effectArt, statusEffects, stillImages, supportsAnimation } from './status-effects.js';
 import { badge, conditionCard } from './view.js';
 import { followTheme } from './theme.js';
 import './style.css';
@@ -232,7 +232,7 @@ function setup() {
     if (demo && !isMultiple()) renderEffects(activeStatuses());
   });
   document.querySelector('#reset-effects').onclick = () => {
-    savePreferences({ effectMode: defaultEffectMode(), effectOverrides: {} }, { resetOverrides: true });
+    savePreferences({ effectMode: defaultEffectMode(), effectQuality: DEFAULT_EFFECT_QUALITY, effectOverrides: {} }, { resetOverrides: true });
     if (demo && !isMultiple()) renderEffects(activeStatuses());
   };
   document.querySelector('#hide-legacy').addEventListener('change', (event) => {
@@ -313,7 +313,8 @@ function currentPlayerId() {
 
 function samePrefs(a, b) {
   if (!a || !b) return false;
-  if (a.effectMode !== b.effectMode || a.hideLegacy !== b.hideLegacy || a.view !== b.view) return false;
+  if (a.effectMode !== b.effectMode || a.effectQuality !== b.effectQuality
+      || a.hideLegacy !== b.hideLegacy || a.view !== b.view) return false;
   if (a.pinned.length !== b.pinned.length || a.pinned.some((id, index) => id !== b.pinned[index])) return false;
   const aKeys = Object.keys(a.effectOverrides);
   const bKeys = Object.keys(b.effectOverrides);
@@ -383,7 +384,7 @@ function savePreferences(patch, { overrideEntry, resetOverrides = false } = {}) 
     if (Object.keys(outgoingPatch).length) {
       void OBR.broadcast.sendMessage(UI_SYNC_CHANNEL, { kind: 'prefs-patch', patch: outgoingPatch }, { destination: 'LOCAL' }).catch(() => {});
     }
-    const touchedEffects = 'effectMode' in cleanPatch || 'effectOverrides' in cleanPatch;
+    const touchedEffects = 'effectMode' in cleanPatch || 'effectQuality' in cleanPatch || 'effectOverrides' in cleanPatch;
     if (persisted || (fallbackTriggered && !receivedSnapshot && touchedEffects)) {
       void OBR.broadcast.sendMessage(PREFS_CHANNEL, state.prefs, { destination: 'LOCAL' }).catch(() => {});
     }
@@ -453,6 +454,9 @@ function syncSettingsUi() {
   page.hidden = !state.settingsOpen;
   for (const btn of app.querySelectorAll('[data-effect-mode]')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.effectMode === state.prefs.effectMode));
+  }
+  for (const btn of app.querySelectorAll('[data-effect-quality]')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.effectQuality === state.prefs.effectQuality));
   }
   const { effectMode, effectOverrides } = state.prefs;
   let enabled = 0;
@@ -693,10 +697,13 @@ function createStaticEffectElement(id, src, px, mode) {
 function renderEffects(active) {
   const container = document.querySelector('#demo-effects');
   if (!container) return;
+  const quality = state.prefs.effectQuality;
+  const qualityChanged = container.dataset.quality !== quality;
+  container.dataset.quality = quality;
   const modeFor = id => effectiveMode(id, state.prefs.effectMode, state.prefs.effectOverrides);
   const ordered = active
     .filter(({ id }) => modeFor(id) !== 'off')
-    .map(({ id }) => ({ id, art: statusEffects.get(id), mode: modeFor(id) }))
+    .map(({ id }) => ({ id, art: effectArt(id, quality), mode: modeFor(id) }))
     .sort((a, b) => {
       const slotDiff = (SLOT_ORDER[a.art.slot] ?? 1) - (SLOT_ORDER[b.art.slot] ?? 1);
       if (slotDiff !== 0) return slotDiff;
@@ -707,7 +714,7 @@ function renderEffects(active) {
   const activeIds = new Set(ordered.map(({ id }) => id));
   const existing = new Map();
   for (const child of [...container.children]) {
-    if (!activeIds.has(child.dataset.effect) || child.dataset.mode !== modeFor(child.dataset.effect)) {
+    if (qualityChanged || !activeIds.has(child.dataset.effect) || child.dataset.mode !== modeFor(child.dataset.effect)) {
       if (child instanceof HTMLVideoElement) {
         child.pause();
         child.removeAttribute('src');
@@ -1035,6 +1042,9 @@ function handleClick(event) {
     icons.open(button.dataset.icon, button);
   } else if (button.id === 'settings-toggle' || button.id === 'settings-back') {
     showSettings(!state.settingsOpen);
+  } else if (button.dataset.effectQuality) {
+    savePreferences({ effectQuality: button.dataset.effectQuality });
+    if (demo && !isMultiple()) renderEffects(activeStatuses());
   } else if (effectMode) {
     savePreferences({ effectMode });
     if (demo && !isMultiple()) renderEffects(activeStatuses());

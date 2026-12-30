@@ -3,7 +3,7 @@ import {
   defaults, directions, ranges, sameLayout, ICON_CHANNEL, iconSettings, readIconsState, saveIcons,
 } from './room-icons.js';
 import { ringLayout } from './model.js';
-import { statusEffects, supportsAnimation } from './status-effects.js';
+import { effectQualities, statusEffects, supportsAnimation } from './status-effects.js';
 import { byId } from './conditions.js';
 import { escapeHtml } from './html.js';
 import { badge } from './view.js';
@@ -33,6 +33,13 @@ export function settingsPage() {
           <button type="button" data-effect-mode="static">ภาพนิ่ง</button>
           <button type="button" data-effect-mode="off">ปิด</button>
         </div>
+        <h3 id="effect-quality-label">ความละเอียดเอฟเฟกต์ <small>เฉพาะเครื่องนี้</small></h3>
+        <div class="segmented effect-quality" role="group" aria-labelledby="effect-quality-label">
+          ${[...effectQualities].map(([key, { label, pixels }]) =>
+            `<button type="button" data-effect-quality="${key}">${label}<span>${pixels} px</span></button>`
+          ).join('')}
+        </div>
+        <p class="quality-note">หากภาพกระตุก ลองลดความละเอียดเป็น 1024 หรือ 512 px</p>
         <details id="individual-effects">
           <summary>ตั้งค่ารายเอฟเฟกต์ <span id="effect-count"></span></summary>
           <p id="effect-limit"></p>

@@ -129,13 +129,13 @@ test('tokenCircle handles rotation, flipped scale, zero scale, non-square images
   const flipped = tokenCircle(baseToken({ scale: { x: -1.5, y: -1 } }), 150);
   assert.equal(flipped.width, 450);
   assert.equal(flipped.height, 300);
-  assert.equal(flipped.size, 300 * 0.19);
+  assert.equal(flipped.size, 300 * 0.2);
 
   const zeroScale = tokenCircle(baseToken({ scale: { x: 1, y: 0 } }), 150);
   assert.equal(zeroScale.size, 0);
 
   const nonSquare = tokenCircle(baseToken({ image: { width: 600, height: 300 } }), 150);
-  assert.equal(nonSquare.size, 300 * 0.19);
+  assert.equal(nonSquare.size, 300 * 0.2);
 
   assert.equal(tokenCircle(baseToken({ grid: { dpi: 0, offset: { x: 0, y: 0 } } }), 150).size, 0);
   assert.equal(tokenCircle(baseToken(), 0).size, 0);

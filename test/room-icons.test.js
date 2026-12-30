@@ -17,11 +17,13 @@ test('settings fit the current screen and malformed room values are bounded', ()
     { size: 12, gap: 0, distance: 100, start: 90 });
 });
 
-test('default locations retain the old origin, angular pitch and 19% size', () => {
-  const circle = { x: 0, y: 0, width: 200, height: 200, size: 38 };
+test('default locations use 20% size, 5% gap, 5% distance, and top-left start', () => {
+  assert.deepEqual(defaults, { size: 20, gap: 5, distance: 5, start: 315 });
+  const circle = { x: 0, y: 0, width: 200, height: 200, size: 40 };
+  const diameter = 200 + 2 * 40 * 0.55;
   for (const n of [1, 4, 22, 30]) {
-    const step = 2 * Math.PI / Math.max(22, n);
-    const radius = Math.max(100 + 38 * 0.56, n > 1 ? 38 * 0.91 / (2 * Math.sin(step / 2)) : 0);
+    const step = Math.min(2 * Math.PI / n, 2 * Math.asin((40 * 0.91) / diameter));
+    const radius = Math.max(100 + 40 * 0.55, n > 1 ? 40 * 0.91 / (2 * Math.sin(step / 2)) : 0);
     ringLayout(circle, n).forEach(({ x, y }, i) => {
       const angle = -3 * Math.PI / 4 - step * i;
       assert.ok(Math.abs(x - radius * Math.cos(angle)) < 1e-8);
@@ -31,11 +33,12 @@ test('default locations retain the old origin, angular pitch and 19% size', () =
 });
 
 test('position, spacing and distance are independent on a sparse ring', () => {
-  const circle = { x: 0, y: 0, width: 100, height: 100, size: 19 };
+  const circle = { x: 0, y: 0, width: 100, height: 100, size: 20 };
   const ring = settings => ringLayout(circle, 3, { ...defaults, ...settings });
   const right = ring({ start: 90 });
   assert.equal(right[0].y, 0);
   assert.ok(right[0].x > 50);
+  assert.ok(ring({ start: 90, distance: 6 })[0].x > right[0].x);
   assert.ok(ring({ start: 90, distance: 50 })[0].x > right[0].x);
   const wide = ring({ start: 90, gap: 40 });
   assert.ok(Math.abs(wide[0].x - right[0].x) < 0.1);
@@ -44,7 +47,7 @@ test('position, spacing and distance are independent on a sparse ring', () => {
 
 test('dense and rotated rings maintain minimum adjacent artwork spacing including the final gap', () => {
   for (const width of [60, 150, 450]) {
-    for (const size of [12, 19, 36]) {
+    for (const size of [12, 20, 36]) {
       for (const gap of [0, 5, 60]) {
         const layout = { ...defaults, size, gap };
         const circle = { x: 15, y: 4, width, height: width * 1.6, rotation: 0.88, size: width * size / 100 };
@@ -65,7 +68,7 @@ test('character and mount badges scale with the shorter token edge', () => {
     const token = { id: 't', type: 'IMAGE', layer, metadata: {}, zIndex: 10, visible: true,
       grid: { dpi: 150 }, scale: { x: -2, y: 1 }, image: { width: 150, height: 100 } };
     writeStatus(token, 'hex', true);
-    assert.equal(tokenMarkers(token, 150)[0].size, 19);
+    assert.equal(tokenMarkers(token, 150)[0].size, 20);
     assert.equal(tokenMarkers(token, 300, undefined, { ...defaults, size: 30 })[0].size, 60);
   }
 });

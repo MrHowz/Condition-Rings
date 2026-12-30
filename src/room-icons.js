@@ -1,7 +1,7 @@
 import { namespace } from './constants.js';
 
 export const ICON_CHANNEL = namespace + '/personal-icons';
-export const defaults = Object.freeze({ size: 19, gap: 5, distance: 6, start: 315 });
+export const defaults = Object.freeze({ size: 20, gap: 5, distance: 5, start: 315 });
 export const ranges = {
   size: [12, 36], gap: [0, 60], distance: [0, 100],
 };

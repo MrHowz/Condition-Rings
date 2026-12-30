@@ -171,16 +171,12 @@ export const conditions = [
 export const byId = new Map(conditions.map((condition) => [condition.id, condition]));
 export { extensionIconUrl };
 const statusArtworkVersions = new Map([
-  ...['frenzied-rage', 'disguised', 'suffocating'].map((id) => [id, 'status-artwork-4']),
-  ['wildshape', 'status-artwork-28'],
-  ['slowed', 'status-artwork-5'],
-  ['heroism', 'status-artwork-7'],
-  ...['death-ward', 'shield'].map((id) => [id, 'status-artwork-8']),
-  ['bladesong', 'status-artwork-9'],
-  ['radiant-soul', 'status-artwork-13'],
-  ...['absorb-elements', 'radiant-consumption', 'necrotic-shroud'].map((id) => [id, 'status-artwork-18']),
-  ['hexblades-curse', 'status-artwork-25'],
-]);
+  'absorb-elements', 'death-ward', 'disguised', 'frenzied-rage',
+  'heroism', 'necrotic-shroud', 'radiant-consumption',
+  'radiant-soul', 'shield', 'slowed', 'suffocating', 'wildshape',
+].map(id => [id, 'status-artwork-33']));
+statusArtworkVersions.set('hexblades-curse', 'status-artwork-40');
+statusArtworkVersions.set('bladesong', 'status-artwork-39');
 const iconVersions = new Map([
   ['charmed', 'uncropped'],
   ['frightened', 'uncropped'],

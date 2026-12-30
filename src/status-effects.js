@@ -81,9 +81,9 @@ export const statusEffects = new Map([
   ['stunned', {
     slot: 'overlay',
     priority: 60,
-    intro: `${root}/stunned-intro.webm?v=impact1-512`,
-    resting: `${root}/stunned-active.webm?v=aura1-512`,
-    static: `${root}/stunned-static.png?v=aura1-512`,
+    intro: `${root}/stunned-intro.webm?v=orbit3-512`,
+    resting: `${root}/stunned-active.webm?v=orbit3-512`,
+    static: `${root}/stunned-static.png?v=orbit3-512`,
     duration: 1400,
     pixels: 512,
     scale: 1024 / 584,
@@ -155,6 +155,36 @@ export const statusEffects = new Map([
     scale: 1024 / 584,
   }],
 ]);
+
+export const effectQualities = new Map([
+  ['performance', { pixels: 512, label: 'ลื่นไหล' }],
+  ['high', { pixels: 1024, label: 'คมชัด' }],
+  ['ultra', { pixels: 1536, label: 'Ultra' }],
+]);
+
+function resolutionVariant(art, pixels) {
+  const url = src => src?.replace(root + '/', `${root}/${pixels}/`).replace(/-512$/, '-' + pixels);
+  return {
+    ...art, pixels,
+    intro: url(art.intro), resting: url(art.resting), static: url(art.static),
+    underlay: art.underlay && resolutionVariant(art.underlay, pixels),
+  };
+}
+
+// Keep supplied stills at their native dimensions. Only generated art has variants.
+const variants = new Map();
+for (const [quality, { pixels }] of effectQualities) {
+  if (quality === 'performance') continue;
+  const effects = new Map();
+  for (const [id, art] of statusEffects) {
+    if (art.pixels) effects.set(id, resolutionVariant(art, pixels));
+  }
+  variants.set(quality, effects);
+}
+
+export function effectArt(id, quality) {
+  return variants.get(quality)?.get(id) ?? statusEffects.get(id);
+}
 
 export function supportsAnimation(art) {
   return Boolean(art?.intro || art?.resting?.split('?')[0].endsWith('.webm'));
