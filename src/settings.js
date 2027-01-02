@@ -23,7 +23,7 @@ export function settingsPage() {
         <h3>ทั่วไป <small>เฉพาะเครื่องนี้</small></h3>
         <label class="setting-toggle">
           <input type="checkbox" id="hide-legacy">
-          <span>ซ่อนสถานะ Legacy 2014</span>
+          <span>ซ่อนเนื้อหา Legacy</span>
         </label>
       </section>
       <section>

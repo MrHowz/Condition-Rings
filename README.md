@@ -58,7 +58,9 @@ Pages ใช้ Node.js 22 ตามที่ระบุใน `.node-version` 
 
 ## สถาปัตยกรรมและขอบเขต
 
-- มี 78 รายการ แบ่งหมวดหมู่ชัดเจน ได้แก่ 15 Condition ของ D&D 2024 + Concentration, เวท, ความสามารถ, ทอยเต๋า และเครื่องหมายติดตาม สำหรับชุด Enhance Ability ทั้ง 5 รายการหลักใช้กฎ 2024 ส่วน **Bear's Endurance**, **Cause of Fear** และ **Absorb Elements** ระบุเป็นรายการ Legacy 2014 ที่สามารถซ่อนได้จากเมนูตั้งค่า
+- มี 79 รายการ ครอบคลุม 15 Condition ของ D&D 2024, Concentration, เวท, ความสามารถ, การทอยเต๋า และเครื่องหมายติดตาม
+- ตัวเลือก **ซ่อนเนื้อหา Legacy** ซ่อนเฉพาะ **Bear’s Endurance** จาก Enhance Ability ฉบับปี 2014 หากติดอยู่บนโทเคนแล้วจะยังแสดงให้ถอดได้ ส่วน **Cause Fear** และ **Absorb Elements** ยังค้นหาได้ตามปกติ
+- **Shifted** อ้างอิง Shifter ฉบับปี 2025 ส่วน **Ancestral Protectors** (2017) และ **Spiritual Protectors** (2026) แยกเป็นคนละรายการ เพื่อให้เลือกใช้ผลตามคลาสย่อยของตัวละครได้
 - มีเอฟเฟกต์แอนิเมชัน 13 สถานะ ได้แก่ **Heavenly Wings**, **Hexblade’s Curse**, **Concentration**, **Restrained**, **Poisoned**, **Frightened**, **Stunned**, **Paralyzed**, **Invisible**, **Grappled**, **Charmed**, **Unconscious** และ **Dead** ส่วน **Blinded** มีเอฟเฟกต์ภาพนิ่ง เอฟเฟกต์แสดงแยกตามเครื่อง และการปิดเอฟเฟกต์ยังเก็บไอคอนสถานะไว้บนแผนที่
 - สถานะถูกเก็บไว้ใน metadata ของโทเคนเป็นแหล่งข้อมูลหลัก โดยไอคอนสถานะ (Condition Badges) และเอฟเฟกต์สร้างเป็น local item ใน `OBR.scene.local` ของแต่ละเครื่องตามการตั้งค่าขนาด/ตำแหน่งไอคอนและโหมดเอฟเฟกต์ของแต่ละคน (และเมื่อ GM เปิดฉากเก่าที่ยังมีไอคอนแชร์เดิมใน `OBR.scene.items` ระบบจะลบไอคอนแชร์เก่าออกให้อัตโนมัติ) เมื่อซ่อนโทเคน ไอคอนและเอฟเฟกต์จะซ่อนตามสำหรับผู้เล่น
 - ภาพในวงมาจากชุดไอคอนของ JinxShadow ใน dnd5e-status-icons วง Dead ใช้ภาพหัวกะโหลกของ Condition Rings เพราะชุดต้นทางอ้างถึงภาพของ Foundry โดยตรง [ชุดต้นทาง](https://github.com/orangetruth/dnd5e-status-icons)

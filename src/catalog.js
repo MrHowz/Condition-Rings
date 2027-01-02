@@ -11,7 +11,9 @@ export const aliases = {
   'cause-of-fear': ['cause of fear'], 'on-fire': ['burning'], wounded: ['bloodied'],
   inspired: ['heroic inspiration'], disguised: ['disguise self'], confused: ['confusion'],
   slowed: ['slow'], hasted: ['haste'], entangled: ['entangle'], baned: ['bane'],
-  blessed: ['bless'], raging: ['rage'], wildshape: ['ws'],
+  blessed: ['bless'], raging: ['rage'], wildshape: ['ws'], shifted: ['shifting', 'shifter'],
+  'ancestral-protectors': ['ancestral guardian'],
+  'spiritual-protectors': ['spiritual guardian', 'distract', 'hinder'],
 };
 
 export function normalize(text) {

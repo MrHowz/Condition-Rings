@@ -25,7 +25,7 @@ function readPngSize(filePath) {
 }
 
 test('conditions catalog has unique IDs, valid categories, clean URLs, and required fields', () => {
-  assert.ok(conditions.length >= 78);
+  assert.ok(conditions.length >= 79);
   const validKinds = new Set(['condition', 'spell', 'feature', 'roll', 'marker']);
   const seen = new Set();
   for (const condition of conditions) {

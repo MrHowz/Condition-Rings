@@ -23,7 +23,7 @@ export function conditionCard(condition, status, { headingTag = 'h2' } = {}) {
       ${badge(condition.id, status)}
       <div><${tag} lang="en">${name}</${tag}><p>${thai}${level ? ` · ระดับ ${level}` : ''}</p></div>
     </div>
-    ${condition.legacy ? '<span class="legacy-tag">Legacy 2014</span>' : ''}
+    ${condition.legacy ? '<span class="legacy-tag">Legacy</span>' : ''}
     <dl class="rule-sections">${rules}</dl>
     ${level ? `<p class="level-result">${emphasize(level === 6 ? 'ระดับ 6 · เสียชีวิต' : `ระดับ ${level} · D20 Test −${level * 2} · Speed −${level * 5} ฟุต`)}</p>` : ''}
     ${url

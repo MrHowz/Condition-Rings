@@ -11,8 +11,8 @@ function find(input, overrides) {
 }
 
 test('every English and Thai name matches its status, all registered shortcuts resolve first', () => {
-  assert.equal(conditions.length, 78);
-  assert.equal(byId.size, 78);
+  assert.equal(conditions.length, 79);
+  assert.equal(byId.size, conditions.length);
   for (const c of conditions) {
     assert.equal(find(c.name)[0], c.id, c.name);
     assert.equal(find(c.thai)[0], c.id, c.thai);
@@ -41,14 +41,31 @@ test('pinned and legacy filters retain accessible active entries', () => {
   const pinned = new Set(['hex','blessed']);
   assert.deepEqual(find('', { category: 'pinned', pinned }), ['blessed','hex']);
   assert.deepEqual(find('HBC', { category: 'pinned', pinned }), []);
-  assert.deepEqual(find('ae', { hideLegacy: true }), []);
-  assert.deepEqual(find('ae', { hideLegacy: true, active: new Set(['absorb-elements']) }), ['absorb-elements']);
+  assert.deepEqual(conditions.filter(c => c.legacy).map(c => c.id), ['bears-endurance']);
+  const spells = { category: 'spell', hideLegacy: true };
+  assert.deepEqual(find('ae', spells), ['absorb-elements']);
+  assert.deepEqual(find('Cause Fear', spells), ['cause-of-fear']);
+  assert.deepEqual(find('Bear’s Endurance', spells), []);
+  const active = new Set(['bears-endurance']);
+  assert.deepEqual(find('', { category: 'active', hideLegacy: true, active }), ['bears-endurance']);
+});
+
+test('updated rules keep existing IDs and separate the two guardian features', () => {
+  assert.equal(find('Shifter')[0], 'shifted');
+  assert.match(byId.get('shifted').source.label, /Forge of the Artificer.*2025/);
+  assert.deepEqual(headings.shifted.slice(1), ['Beasthide', 'Longtooth', 'Swiftstride', 'Wildhunt']);
+  assert.doesNotMatch(byId.get('necrotic-shroud').effects.join(' '), /มองเห็น/);
+  assert.match(byId.get('ancestral-protectors').source.label, /2017/);
+  assert.match(byId.get('spiritual-protectors').source.label, /2026/);
+  assert.deepEqual(headings['spiritual-protectors'].slice(1), ['Distract', 'Hinder', 'Strike']);
+  assert.deepEqual(find('protectors', { category: 'feature' }).sort(),
+    ['ancestral-protectors', 'spiritual-protectors']);
 });
 
 test('all cards keep every effect, a mechanic heading, both names and the source across views', () => {
   globalThis.window = { location: { origin: 'https://demo.invalid' } };
   try {
-    assert.equal(Object.keys(headings).length, 78);
+    assert.equal(Object.keys(headings).length, conditions.length);
     for (const c of conditions) {
       assert.equal(headings[c.id].length, c.effects.length, c.id);
       const groups = sections(c);

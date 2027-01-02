@@ -7,6 +7,7 @@ import { iconControls } from '../src/settings.js';
 import { ringLayout, writeStatus } from '../src/model.js';
 import { tokenMarkers } from '../src/marker-layout.js';
 import { panelSize } from '../src/panel-layout.js';
+import { conditions } from '../src/conditions.js';
 
 test('settings fit the current screen and malformed room values are bounded', () => {
   assert.deepEqual(panelSize('settings', 800, 900), { width: 380, height: 620 });
@@ -51,7 +52,7 @@ test('dense and rotated rings maintain minimum adjacent artwork spacing includin
       for (const gap of [0, 5, 60]) {
         const layout = { ...defaults, size, gap };
         const circle = { x: 15, y: 4, width, height: width * 1.6, rotation: 0.88, size: width * size / 100 };
-        for (const count of [2, 6, 12, 22, 40, 78]) {
+        for (const count of [2, 6, 12, 22, 40, conditions.length]) {
           const points = ringLayout(circle, count, layout);
           points.forEach((p, i) => {
             const next = points[(i + 1) % count];
